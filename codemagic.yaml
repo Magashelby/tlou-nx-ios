@@ -1,0 +1,64 @@
+workflows:
+  tlou-ios-compile-check:
+    name: tlou-ios (Compile Check — No Game Files)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/out/spirv-cross-ios
+        - $CM_BUILD_DIR/out/shader-ios
+    scripts:
+      - name: Install build tools
+        script: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install ninja cmake ccache ldid
+      - name: Prepare copyright-free stub generated/
+        script: |
+          python3 tools/ios/prepare_stub_generated.py
+      - name: Build iOS dependencies & IPA
+        script: |
+          bash tools/ios/build_ipa.sh
+    artifacts:
+      - out/ios/tlou-ios.ipa
+
+  tlou-ios-full-ipa:
+    name: tlou-ios (Full IPA — Private Repo Only)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        # Optional: set GENERATED_ARCHIVE_URL in Codemagic Environment Variables (Secret)
+        # pointing to your private ios-generated.tar.gz created by tools/ios/recomp_on_windows.ps1
+        GENERATED_ARCHIVE_URL: ""
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/out/spirv-cross-ios
+        - $CM_BUILD_DIR/out/shader-ios
+    scripts:
+      - name: Install build tools
+        script: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install ninja cmake ccache ldid
+      - name: Prepare generated/ from private archive or private repo
+        script: |
+          if [ -n "${GENERATED_ARCHIVE_URL:-}" ]; then
+            mkdir -p generated
+            curl -fsSL "$GENERATED_ARCHIVE_URL" -o /tmp/ios-generated.tar.gz
+            tar -xzf /tmp/ios-generated.tar.gz -C generated
+            rm -f /tmp/ios-generated.tar.gz
+          elif [ -f generated/tables.c ] && [ -f generated/image.S ]; then
+            echo "Using generated/ from private repository."
+          else
+            echo "ERROR: Provide generated/ in a PRIVATE repo or set secret GENERATED_ARCHIVE_URL in Codemagic." >&2
+            exit 1
+          fi
+      - name: Build iOS dependencies & full IPA
+        script: |
+          bash tools/ios/build_ipa.sh
+    artifacts:
+      - out/ios/tlou-ios.ipa

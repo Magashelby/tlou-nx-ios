@@ -27,9 +27,18 @@ This does NOT build Switch shaders (saving hours) and produces two outputs in `o
 
 ## Step 2. Compile `tlou-ios.ipa` in the cloud (no Mac needed)
 
+### Option A: Codemagic (Recommended — 500 free `mac_mini_m2` minutes/month on private repos!)
+1. Create a **private** GitHub (or GitLab/Bitbucket) repository with this code.
+2. Sign in at [codemagic.io](https://codemagic.io) and connect your **private** repository (choose `codemagic.yaml`).
+3. To test first without game files, run workflow **`tlou-ios-compile-check`**.
+4. For the real playable `.ipa`:
+   - In Codemagic → **Environment variables**, add a secret variable `GENERATED_ARCHIVE_URL` pointing to a private temporary download link of your `out\ios-generated.tar.gz` (or commit `generated/` strictly inside your **private** repo).
+   - Run workflow **`tlou-ios-full-ipa`** on `mac_mini_m2` and download `tlou-ios.ipa` from **Artifacts**.
+
+### Option B: GitHub Actions (Private repository only)
 1. Push this repo to your own **private** GitHub repository.
 2. First, verify everything compiles cleanly by running **Actions → Build tlou-ios (iPhone IPA) → Run workflow** with `mode = compile-check` (requires no game files).
-3. For the real playable `.ipa`, run **Actions → Build tlou-ios (iPhone IPA) → Run workflow** with `mode = full-ipa` and pass a private temporary link to your `out\ios-generated.tar.gz` (or commit `generated/` strictly inside your private repo and delete the repo/branch afterwards).
+3. For the real playable `.ipa`, run **Actions → Build tlou-ios (iPhone IPA) → Run workflow** with `mode = full-ipa` and pass a private temporary link to your `out\ios-generated.tar.gz`.
 4. Download `tlou-ios.ipa` from the workflow **Artifacts**.
 
 ---
