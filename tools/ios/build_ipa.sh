@@ -4,17 +4,22 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
-JOBS="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+MEM_GB="$(( $(sysctl -n hw.memsize 2>/dev/null || echo 8589934592) / 1073741824 ))"
+SAFE_JOBS="$(( MEM_GB / 2 ))"
+[ "$SAFE_JOBS" -ge 1 ] || SAFE_JOBS=1
+[ "$SAFE_JOBS" -le "$NCPU" ] || SAFE_JOBS="$NCPU"
+JOBS="${JOBS:-$SAFE_JOBS}"
 
 if [ ! -f "$ROOT/out/shader-ios/libgcn_recompiler.a" ] || [ ! -f "$ROOT/out/spirv-cross-ios/libspirv-cross-msl.a" ]; then
-  bash "$ROOT/tools/ios/build_deps.sh"
+  JOBS="$NCPU" bash "$ROOT/tools/ios/build_deps.sh"
 fi
 
 echo "==> Configuring Ninja for iOS..."
 python3 "$ROOT/tools/configure.py" ios ${CONFIGURE_ARGS:-}
 
-echo "==> Compiling tlou-ios..."
-ninja -C "$ROOT/out/ios" -j "$JOBS" -k 0
+echo "==> Compiling tlou-ios (JOBS=$JOBS, NCPU=$NCPU, RAM=${MEM_GB}GB)..."
+ninja -C "$ROOT/out/ios" -j "$JOBS"
 
 APP_NAME="tlou-ios"
 STAGE="$ROOT/out/ios/stage"
