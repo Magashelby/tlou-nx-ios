@@ -39,7 +39,7 @@ struct Image {
     Surface surface;
     Level levels[MAX_LEVELS];
     MTLPixelFormat format;
-    u32 data_format;
+    u32 data_format, skipped;
     bool is_signed;
     id<MTLTexture> texture;
     std::vector<View> views;

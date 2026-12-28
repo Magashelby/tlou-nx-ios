@@ -65,6 +65,11 @@ std::vector<Image *> unchanged_around(u64 at, u64 size);
 Leaving<Span, Image> leaving(touched_last, fingerprint, unchanged_around);
 
 #if HOST_IOS
+u32 skip_of(const Surface &surface) {
+    static const u64 smallest = option(SET_SKIP_LEVEL_FROM);
+    return smallest && surface.block && surface.levels > 1 && !surface.volume && MAX(surface.width, surface.height) >= smallest ? 1u : 0u;
+}
+
 bool compressed(MTLPixelFormat format) {
     (void)format;
     return false;
@@ -96,6 +101,11 @@ bool supports_shader_write(MTLPixelFormat format) {
     }
 }
 #else
+u32 skip_of(const Surface &surface) {
+    (void)surface;
+    return 0u;
+}
+
 bool compressed(MTLPixelFormat format) { return format >= MTLPixelFormatBC1_RGBA && format <= MTLPixelFormatBC7_RGBAUnorm_sRGB; }
 
 bool is_compressed_image(const Image *image) { return compressed(image->format); }
@@ -155,8 +165,9 @@ void load(Image *image) {
     if (!image->filled) leaving.finish(image->address, image->bytes), guest_wait(image->address, image->bytes);
     const Surface &surface = image->surface;
     const u8 *from = (const u8 *)image->address;
-    for (u32 k = 0; k < surface.levels; ++k) {
+    for (u32 k = image->skipped; k < surface.levels; ++k) {
         const Level &level = image->levels[k];
+        u32 dst_level = k - image->skipped;
         u64 row = (u64)level.columns * surface.bits / 8, slice = row * level.rows;
         u32 width = surface.width >> k ? surface.width >> k : 1, height = surface.height >> k ? surface.height >> k : 1;
         MTLBlitOption how = image->format == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone;
@@ -174,7 +185,7 @@ void load(Image *image) {
                 bc_decode_slice(image->data_format, image->is_signed, width, height, bc_tmp.data() + slice * s, row, data + dst_slice * s, dst_row);
             for (u32 s = 0; s < (surface.volume ? 1 : level.slices); ++s)
                 [blit_encoder() copyFromBuffer:span.buffer sourceOffset:span.offset + dst_slice * s sourceBytesPerRow:dst_row sourceBytesPerImage:dst_slice sourceSize:MTLSizeMake(width, height, surface.volume ? level.slices : 1)
-                                     toTexture:image->texture destinationSlice:s destinationLevel:k destinationOrigin:MTLOriginMake(0, 0, 0) options:how];
+                                     toTexture:image->texture destinationSlice:s destinationLevel:dst_level destinationOrigin:MTLOriginMake(0, 0, 0) options:how];
             continue;
         }
 #endif
@@ -185,7 +196,7 @@ void load(Image *image) {
         picture_loaded(image->address, k, surface.width, surface.height, surface.bits, data, row);
         for (u32 s = 0; s < (surface.volume ? 1 : level.slices); ++s)
             [blit_encoder() copyFromBuffer:span.buffer sourceOffset:span.offset + slice * s sourceBytesPerRow:row sourceBytesPerImage:slice sourceSize:MTLSizeMake(width, height, surface.volume ? level.slices : 1)
-                                 toTexture:image->texture destinationSlice:s destinationLevel:k destinationOrigin:MTLOriginMake(0, 0, 0) options:how];
+                                 toTexture:image->texture destinationSlice:s destinationLevel:dst_level destinationOrigin:MTLOriginMake(0, 0, 0) options:how];
     }
     movie_picture_loaded(image->address);
     image->painted.all();
@@ -322,15 +333,15 @@ void refresh(Image *image, Access access) {
     if (fingerprint(image->address, image->bytes) != image->print) reason("CPU wrote", image, nullptr), load(image);
 }
 
-id<MTLTexture> create(const Surface &surface, MTLPixelFormat format, bool depth) {
+id<MTLTexture> create(const Surface &surface, MTLPixelFormat format, bool depth, u32 skipped = 0) {
     MTLTextureDescriptor *about = [MTLTextureDescriptor new];
     about.textureType = surface.volume ? MTLTextureType3D : MTLTextureType2DArray;
     about.pixelFormat = format;
-    about.width = surface.width;
-    about.height = surface.height;
+    about.width = (surface.width >> skipped) ? (surface.width >> skipped) : 1;
+    about.height = (surface.height >> skipped) ? (surface.height >> skipped) : 1;
     about.depth = surface.volume ? surface.depth : 1;
     about.arrayLength = surface.volume ? 1 : surface.layers;
-    about.mipmapLevelCount = surface.levels;
+    about.mipmapLevelCount = surface.levels - skipped;
     about.storageMode = MTLStorageModePrivate;
     about.hazardTrackingMode = MTLHazardTrackingModeUntracked;
     about.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
@@ -359,11 +370,13 @@ void resize(Image *image, const Surface &wanted) {
     surface.layers = MAX(layers, wanted.layers);
     surface.levels = MIN(surface.levels, levels_most(surface));
     levels_forget(image);
-    id<MTLTexture> texture = create(surface, image->format, image->is_depth);
+    u32 skipped = skip_of(surface);
+    id<MTLTexture> texture = create(surface, image->format, image->is_depth, skipped);
     alter(image->address);
     id<MTLTexture> from = image->texture;
     image->texture = texture;
     image->surface = surface;
+    image->skipped = skipped;
     image->views.clear();
     if (image->is_depth) layers_empty(image);
     for (u32 k = 0; k < surface.levels && !is_compressed_image(image); ++k)
@@ -417,10 +430,11 @@ Place find(u64 address, const Surface &wanted, MTLPixelFormat format, bool depth
     memcpy(image->levels, levels, sizeof levels);
     image->format = format;
     image->data_format = data_fmt;
+    image->skipped = skip_of(wanted);
     image->is_signed = is_signed;
     image->is_depth = depth;
     image->fresh = true;
-    image->texture = create(wanted, format, depth);
+    image->texture = create(wanted, format, depth, image->skipped);
     alter(address);
     images.emplace(address, image);
     levels_remember(image);
@@ -628,8 +642,10 @@ id<MTLTexture> image_view(const Place &place, const u32 *words, const gcn_image_
         return image_null(binding);
     }
     wanted.format = color_format(about.GetDataFmt(), about.GetNumberFmt());
-    wanted.level = MIN(place.level + about.base_level + level, image->surface.levels - 1);
-    wanted.levels = binding.is_storage || binding.num_bindings > 1 ? 1 : MIN(about.NumViewLevels(binding.is_array), image->surface.levels - wanted.level);
+    u32 avail_levels = image->surface.levels - image->skipped;
+    u32 first_level = place.level + about.base_level + level;
+    wanted.level = MIN(first_level > image->skipped ? first_level - image->skipped : 0u, avail_levels - 1);
+    wanted.levels = binding.is_storage || binding.num_bindings > 1 ? 1 : MIN(about.NumViewLevels(binding.is_array), avail_levels - wanted.level);
     wanted.layer = image->surface.volume ? 0 : MIN((u32)about.base_array, image->surface.layers - 1);
     wanted.layers = cube ? FACES : wanted.type == MTLTextureType2DArray ? MIN(about.NumViewLayers(binding.is_array), image->surface.layers - wanted.layer) : 1;
     auto select = about.DstSelect();
@@ -641,7 +657,7 @@ id<MTLTexture> image_view(const Place &place, const u32 *words, const gcn_image_
         for (u32 k = 0; k < 4; ++k) only |= ((wanted.swizzle >> 4 * k & 7) == 1 ? 1 : (wanted.swizzle >> 4 * k & 7) == 0 ? 0 : 4) << 4 * k;
         wanted.swizzle = only;
     }
-    if (binding.is_storage) image_painted(image, wanted.level, wanted.layer, wanted.layers);
+    if (binding.is_storage) image_painted(image, wanted.level + image->skipped, wanted.layer, wanted.layers);
     if (image->surface.volume && wanted.type != MTLTextureType3D) wanted.type = MTLTextureType3D;
     return view(image, wanted);
 }
@@ -750,9 +766,9 @@ bool images_copy(u64 to, u64 from, u64 size) {
     });
     if (!source || source->order < touched_last(from, source->bytes)) return false;
     Image *target = find(to, source->surface, source->format, source->is_depth, true, WRITE, source->data_format, source->is_signed).image;
-    if (!target || target->texture == source->texture || target->format != source->format) return false;
-    for (u32 level = 0; level < source->surface.levels; ++level)
-        [blit_encoder() copyFromTexture:source->texture sourceSlice:0 sourceLevel:level toTexture:target->texture destinationSlice:0 destinationLevel:level sliceCount:source->surface.volume ? 1 : source->surface.layers levelCount:1];
+    if (!target || target->texture == source->texture || target->format != source->format || target->skipped != source->skipped) return false;
+    for (u32 level = source->skipped; level < source->surface.levels; ++level)
+        [blit_encoder() copyFromTexture:source->texture sourceSlice:0 sourceLevel:(level - source->skipped) toTexture:target->texture destinationSlice:0 destinationLevel:(level - target->skipped) sliceCount:source->surface.volume ? 1 : source->surface.layers levelCount:1];
     target->used = frame_number;
     image_touch(target);
     target->twin = source->order;
