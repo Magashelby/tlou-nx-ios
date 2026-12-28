@@ -330,7 +330,6 @@ static void *game_bootstrap_thread(void *arg) {
     layer.device = MTLCreateSystemDefaultDevice();
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     layer.framebufferOnly = NO;
-    layer.displaySyncEnabled = YES;
     layer.contentsScale = UIScreen.mainScreen.nativeScale;
     [self.view addSubview:self.canvas];
     ios_set_metal_layer((__bridge void *)layer);
