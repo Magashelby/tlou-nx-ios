@@ -623,25 +623,40 @@ void host_rumble(const HostRumble *left, const HostRumble *right) {
 bool host_focused(void) { return app_focused.load(std::memory_order_acquire); }
 uint32_t host_stops(void) { return 0; }
 
+static bool speech_archive_exists(const char *lang_name) {
+    char p[1200];
+    snprintf(p, sizeof p, "%s/build/ps4/main/sound1/streams/speech/%s-sp.psarc", host_data_folder(), lang_name);
+    if (access(p, R_OK) == 0) return true;
+    strlcat(p, ".lz4b", sizeof p);
+    return access(p, R_OK) == 0;
+}
+
 int32_t host_language(void) {
     @autoreleasepool {
         NSString *lang = [NSLocale preferredLanguages].firstObject ?: @"en";
-        if ([lang hasPrefix:@"ja"]) return 0;
-        if ([lang hasPrefix:@"fr-CA"]) return 22;
-        if ([lang hasPrefix:@"fr"]) return 2;
-        if ([lang hasPrefix:@"es-419"] || [lang hasPrefix:@"es-MX"]) return 20;
-        if ([lang hasPrefix:@"es"]) return 3;
-        if ([lang hasPrefix:@"de"]) return 4;
-        if ([lang hasPrefix:@"it"]) return 5;
-        if ([lang hasPrefix:@"nl"]) return 6;
-        if ([lang hasPrefix:@"pt-BR"]) return 17;
-        if ([lang hasPrefix:@"pt"]) return 7;
-        if ([lang hasPrefix:@"ru"]) return 8;
-        if ([lang hasPrefix:@"ko"]) return 9;
-        if ([lang hasPrefix:@"zh-Hant"] || [lang hasPrefix:@"zh-TW"]) return 10;
-        if ([lang hasPrefix:@"zh"]) return 11;
-        if ([lang hasPrefix:@"en-GB"]) return 18;
-        return 1;
+        int32_t code = 1;
+        if ([lang hasPrefix:@"ja"]) code = 0;
+        else if ([lang hasPrefix:@"fr-CA"]) code = 22;
+        else if ([lang hasPrefix:@"fr"]) code = 2;
+        else if ([lang hasPrefix:@"es-419"] || [lang hasPrefix:@"es-MX"]) code = 20;
+        else if ([lang hasPrefix:@"es"]) code = 3;
+        else if ([lang hasPrefix:@"de"]) code = 4;
+        else if ([lang hasPrefix:@"it"]) code = 5;
+        else if ([lang hasPrefix:@"nl"]) code = 6;
+        else if ([lang hasPrefix:@"pt-BR"]) code = 17;
+        else if ([lang hasPrefix:@"pt"]) code = 7;
+        else if ([lang hasPrefix:@"ru"]) code = 8;
+        else if ([lang hasPrefix:@"ko"]) code = 9;
+        else if ([lang hasPrefix:@"zh-Hant"] || [lang hasPrefix:@"zh-TW"]) code = 10;
+        else if ([lang hasPrefix:@"zh"]) code = 11;
+        else if ([lang hasPrefix:@"en-GB"]) code = 18;
+
+        // If the shrunk game folder keeps only Russian speech, auto-select Russian
+        // even when iOS UI is set to English/Kazakh/other so voices never fail to load.
+        if (code != 8 && !speech_archive_exists("english") && speech_archive_exists("russian")) {
+            return 8;
+        }
+        return code;
     }
 }
 

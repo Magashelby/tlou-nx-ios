@@ -24,14 +24,18 @@ class Entry:
 
 
 @cache
-def lz4() -> ctypes.CDLL:
-    folder = os.environ.get("LZ4") or subprocess.run(["brew", "--prefix", "lz4"], capture_output=True, text=True, check=True).stdout.strip()
-    return ctypes.CDLL(f"{folder}/lib/liblz4.{'dylib' if sys.platform == 'darwin' else 'so'}")
+def lz4():
+    try:
+        folder = os.environ.get("LZ4") or subprocess.run(["brew", "--prefix", "lz4"], capture_output=True, text=True, check=True).stdout.strip()
+        return ctypes.CDLL(f"{folder}/lib/liblz4.{'dylib' if sys.platform == 'darwin' else 'so'}")
+    except Exception:
+        return None
 
 
 class Packed:
     def __init__(self, path: Path):
-        self.unpack = lz4().LZ4_decompress_safe
+        lib = lz4()
+        self.unpack = lib.LZ4_decompress_safe if lib is not None else None
         self.file = path.open("rb")
         mark, version, self.block, self.size, count, _ = struct.unpack("<8sIIQII", self.file.read(32))
         if mark != b"RXLZ4BLK" or version != 1:
@@ -40,6 +44,9 @@ class Packed:
         self.file.seek(struct.unpack("<Q", self.file.read(8))[0])
         self.places = list(accumulate(struct.unpack(f"<{count}I", self.file.read(4 * count)), initial=32))
         self.at, self.kept, self.kept_block = 0, b"", -1
+
+    def close(self):
+        self.file.close()
 
     def seek(self, at: int):
         self.at = at
@@ -62,10 +69,16 @@ class Packed:
         plain = min(self.block, self.size - index * self.block)
         if len(data) == plain:
             return data
-        out = ctypes.create_string_buffer(plain)
-        if self.unpack(data, out, len(data), plain) != plain:
+        if self.unpack is not None:
+            out = ctypes.create_string_buffer(plain)
+            if self.unpack(data, out, len(data), plain) != plain:
+                raise ValueError(f"block {index} is broken")
+            return out.raw
+        import lz4.block
+        out = lz4.block.decompress(data, uncompressed_size=plain)
+        if len(out) != plain:
             raise ValueError(f"block {index} is broken")
-        return out.raw
+        return out
 
 
 class Archive:

@@ -66,7 +66,7 @@ Leaving<Span, Image> leaving(touched_last, fingerprint, unchanged_around);
 
 #if HOST_IOS
 u32 skip_of(const Surface &surface) {
-    static const u64 smallest = option(SET_SKIP_LEVEL_FROM);
+    static const u64 smallest = skip_level_from();
     return smallest && surface.block && surface.levels > 1 && !surface.volume && MAX(surface.width, surface.height) >= smallest ? 1u : 0u;
 }
 
