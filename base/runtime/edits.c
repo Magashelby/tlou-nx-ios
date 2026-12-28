@@ -36,7 +36,10 @@ static bool archive_fits(const EditedArchive *archive) {
 
 void edits_start(void) {
     int file = option(SET_PACKED_EDITS) ? open(EDITS_FILE, O_RDONLY) : -1;
-    if (file < 0) return say("edits: off, %s", option(SET_PACKED_EDITS) ? "no " EDITS_FILE : "by the settings");
+    if (file < 0) {
+        if (option(SET_PACKED_EDITS)) return say("edits: off, no %s", EDITS_FILE);
+        return say("edits: off, by the settings");
+    }
     EditsHead head;
     if (host_read_at(file, &head, sizeof head, 0) != sizeof head || memcmp(head.mark, EDITS_MARK, sizeof head.mark)) stop("%s is from another version", EDITS_FILE);
     if (option(SET_SKIP_LEVEL_FROM) != head.made_for) {

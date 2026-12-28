@@ -14,7 +14,7 @@ echo "==> Configuring Ninja for iOS..."
 python3 "$ROOT/tools/configure.py" ios ${CONFIGURE_ARGS:-}
 
 echo "==> Compiling tlou-ios..."
-ninja -C "$ROOT/out/ios" -j "$JOBS"
+ninja -C "$ROOT/out/ios" -j "$JOBS" -k 0
 
 APP_NAME="tlou-ios"
 STAGE="$ROOT/out/ios/stage"
