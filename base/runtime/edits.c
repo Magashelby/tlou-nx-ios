@@ -8,7 +8,10 @@
 
 #include "../platform/packed.h"
 
-#if HOST_MAC
+#if HOST_IOS
+const char *host_edits_file(void);
+#define EDITS_FILE host_edits_file()
+#elif HOST_MAC
 #define EDITS_FILE "generated/edits.bin"
 #else
 #define EDITS_FILE "romfs:/edits.bin"

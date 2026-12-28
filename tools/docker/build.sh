@@ -261,9 +261,61 @@ build_icon() {
   give_back "$SD/$TITLE.nsp"
 }
 
+build_ios_prep() {
+  DISC_DATA="$(python3 tools/docker/game_folder.py find /data)"
+  PACKED="/out/ios-game"
+  mkdir -p "$PACKED" "$LOGS"
+  check_mip_mode
+  prepare_folders
+  trap interrupted INT TERM
+
+  echo "[1/5] Translating eboot.bin into generated/ C sources..."
+  /opt/venv/bin/python base/recomp/generate.py "$DISC_DATA/eboot.bin" generated \
+    --replaced "$GAME_FOLDER/config/replaced.txt" \
+    --idle "$GAME_FOLDER/config/idle.txt" \
+    --patches "$GAME_FOLDER/config/patches.txt" \
+    --ordered "$GAME_FOLDER/config/ordered.txt" \
+    --plain "$GAME_FOLDER/config/plain.txt" \
+    --marks "$GAME_FOLDER/config/marks.txt" \
+    --natives "$GAME_FOLDER/natives" \
+    --jobs "${JOBS:-3}"
+
+  echo "[2/5] Packing game archives (.psarc.lz4b)..."
+  pack
+
+  echo "[3/5] Pre-decoding background sounds..."
+  sounds
+
+  echo "[4/5] Applying smaller texture edits (if not KEEP_FULL_MIPS=1)..."
+  local edits="$GAME_FOLDER/scripts/smaller_textures.py"
+  local zero_mips="$GAME_FOLDER/scripts/zero_skipped_mips.py"
+  if [ "${KEEP_FULL_MIPS:-0}" = 1 ]; then
+    rm -f generated/edits.bin
+  else
+    python3 "$edits" --packed "$PACKED"
+    if [ -f "$zero_mips" ] && [ ! -f "$PACKED/zero-mips.done" ]; then
+      rm -f "$PACKED/full-mips"
+      python3 "$zero_mips" --packed "$PACKED" --out "$PACKED"
+      touch "$PACKED/zero-mips.done"
+    fi
+  fi
+
+  echo "[5/5] Repacking movies and exporting generated/ for iOS cloud build..."
+  movies
+  rm -f "$PACKED/$MOVIES"/*.log "$PACKED/$MOVIES"/*.part
+  rm -rf /out/ios-generated
+  cp -r generated /out/ios-generated
+  [ -f generated/image.bin ] && cp generated/image.bin "$PACKED/image.bin"
+  [ -f generated/edits.bin ] && cp generated/edits.bin "$PACKED/edits.bin"
+  tar -czf /out/ios-generated.tar.gz -C /out/ios-generated .
+  give_back /out/ios-game /out/ios-generated /out/ios-generated.tar.gz "$LOGS"
+  echo "Ready for iOS!"
+}
+
 case "${1:-}" in
   --step) "$2" ;;
   card) build_card ;;
   icon) build_icon ;;
-  *) echo "build.sh card | icon" >&2; exit 2 ;;
+  ios-prep) build_ios_prep ;;
+  *) echo "build.sh card | icon | ios-prep" >&2; exit 2 ;;
 esac

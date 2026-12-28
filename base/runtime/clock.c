@@ -3,7 +3,7 @@
 #include <string.h>
 #include <time.h>
 
-#if HOST_MAC
+#if HOST_MAC || HOST_IOS
 #define COUNTER "cntvct_el0"
 enum { TSC_SCALE = 66 };
 #else

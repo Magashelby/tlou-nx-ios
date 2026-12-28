@@ -44,14 +44,14 @@ typedef struct {
 static int compared(const Order *order, const void *a, const void *b) {
     return (int)guest_call_at(order->rsp, order->context, order->compare, (u64)a, (u64)b, 0, 0).rax;
 }
-#if HOST_MAC
+#if HOST_MAC || HOST_IOS
 static int ordered(void *data, const void *a, const void *b) { return compared(data, a, b); }
 #else
 static int ordered(const void *a, const void *b, void *data) { return compared(data, a, b); }
 #endif
 void IMPORT(qsort)(void *base, u64 count, u64 size, GuestFn *compare, u64 e, u64 f, u64 rsp, Thread *c) {
     Order order = {compare, c, rsp};
-#if HOST_MAC
+#if HOST_MAC || HOST_IOS
     qsort_r(base, count, size, &order, ordered);
 #else
     qsort_r(base, count, size, ordered, &order);

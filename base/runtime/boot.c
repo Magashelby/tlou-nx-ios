@@ -11,7 +11,10 @@
 #include "regions.h"
 #include "tables.h"
 
-#if HOST_MAC
+#if HOST_IOS
+const char *host_image_file(void);
+#define IMAGE_FILE host_image_file()
+#elif HOST_MAC
 #define IMAGE_FILE "generated/image.bin"
 #else
 #define IMAGE_FILE "romfs:/image.bin"
@@ -184,7 +187,11 @@ static void *heartbeat(u64 seconds) {
     }
 }
 
+#if HOST_IOS
+int tlou_main(int count, char **arguments) {
+#else
 int main(int count, char **arguments) {
+#endif
     host_start();
     begun = host_now();
     host_install_crash_report(report);

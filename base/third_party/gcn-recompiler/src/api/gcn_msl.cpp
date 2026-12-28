@@ -20,6 +20,10 @@
 #include "spirv_msl.hpp"
 #endif
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
 namespace GcnMsl {
 
 #ifndef GCN_HAVE_MSL
@@ -381,7 +385,11 @@ bool ConvertOnce(const std::vector<uint32_t>& spirv, const gcn_msl_options& opt,
     using namespace spirv_cross;
     TessCompilerMSL msl(spirv);
     auto mo = msl.get_msl_options();
+#if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
+    mo.platform = CompilerMSL::Options::iOS;
+#else
     mo.platform = CompilerMSL::Options::macOS;
+#endif
     mo.set_msl_version(opt.msl_version_major ? opt.msl_version_major : 2,
                        opt.msl_version_major ? opt.msl_version_minor : 3);
     // Image atomics are Metal's texture atomics. For an older version SPIRV-Cross emulates them

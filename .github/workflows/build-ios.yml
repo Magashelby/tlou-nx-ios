@@ -1,0 +1,83 @@
+name: Build tlou-ios (iPhone IPA)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build mode: compile-check (no game files, verifies iOS compilation) or full-ipa (uses private generated.tar.gz)"
+        required: true
+        default: "compile-check"
+        type: choice
+        options:
+          - compile-check
+          - full-ipa
+      generated_archive_url:
+        description: "Optional private/temporary download URL for ios-generated.tar.gz (only for full-ipa mode in a PRIVATE repo)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode & install build tools
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          brew install ninja cmake ccache ldid
+
+      - name: Prepare generated/ sources
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          GEN_URL: ${{ inputs.generated_archive_url }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$BUILD_MODE" = "compile-check" ]; then
+            echo "==> Preparing copyright-free stub generated/ for CI compile/link check..."
+            python3 tools/ios/prepare_stub_generated.py
+          else
+            if [ "$REPO_PRIVATE" != "true" ]; then
+              echo "ERROR: Refusing full-ipa build in a PUBLIC repository (never upload Sony/Naughty Dog game code or compiled IPA artifacts publicly)." >&2
+              exit 1
+            fi
+            if [ -n "$GEN_URL" ]; then
+              echo "==> Downloading private ios-generated.tar.gz..."
+              mkdir -p generated
+              curl -fsSL "$GEN_URL" -o /tmp/ios-generated.tar.gz
+              tar -xzf /tmp/ios-generated.tar.gz -C generated
+              rm -f /tmp/ios-generated.tar.gz
+            elif [ -f generated/tables.c ] && [ -f generated/image.S ]; then
+              echo "==> Using generated/ already present in workspace."
+            else
+              echo "ERROR: full-ipa mode requires generated/ or generated_archive_url." >&2
+              exit 1
+            fi
+          fi
+
+      - name: Cache iOS dependencies (SPIRV-Cross + gcn_recompiler)
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/spirv-cross-ios
+            out/shader-ios
+          key: ios-deps-${{ runner.os }}-${{ hashFiles('base/third_party/gcn-recompiler/CMakeLists.txt', 'tools/ios/build_deps.sh') }}
+
+      - name: Build iOS dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: bash tools/ios/build_deps.sh
+
+      - name: Build tlou-ios.ipa
+        run: bash tools/ios/build_ipa.sh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tlou-ios-${{ inputs.mode }}
+          path: out/ios/tlou-ios.ipa
+          retention-days: 7

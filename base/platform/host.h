@@ -4,6 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#define HOST_NORETURN [[noreturn]]
+#else
+#define HOST_NORETURN _Noreturn
+#endif
+
 typedef struct HostPool HostPool;
 
 #define HOST_FOREVER UINT64_MAX
@@ -56,7 +63,7 @@ void host_wake(uint32_t *at, bool all);
 void host_yield(void);
 
 bool host_thread_start(void (*run)(void *), void *argument, size_t stack, const char *name, uint32_t priority, uint64_t cores);
-_Noreturn void host_thread_exit(void);
+HOST_NORETURN void host_thread_exit(void);
 uint32_t host_threads_where(HostPlace *out, uint32_t room);
 uint8_t *host_stack(uint64_t *size);
 void host_flush_denormals(bool on);
@@ -88,7 +95,11 @@ const char *host_data_folder(void);
 const char *host_user_folder(void);
 const char *host_settings_file(void);
 void host_log(const char *text, size_t size);
-_Noreturn void host_abort(void);
+HOST_NORETURN void host_abort(void);
 bool host_readable(uint64_t at);
 uint64_t host_symbol(uint64_t pc, const char **name);
 void host_install_crash_report(void (*report)(uint64_t pc, uint64_t address, const uint64_t *registers));
+
+#ifdef __cplusplus
+}
+#endif

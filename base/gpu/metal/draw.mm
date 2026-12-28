@@ -504,6 +504,9 @@ void render_present(const Screen *screen) {
         if (dispatched - dispatches_before <= 300) scene_since = frame_number;
         dispatches_before = dispatched;
         Image *image = image_screen(screen);
+#if HOST_IOS
+        if (image) screen_present_ios(stretched(image), !(screen->format & 0x2200));
+#endif
         render_submit();
         if (watched_frame != frame_number - 1 && (!every || frame_number % every)) return;
         if (!image) return say("frame %llu: no picture at %#llx", frame_number, screen->address);

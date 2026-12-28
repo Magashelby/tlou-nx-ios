@@ -49,7 +49,14 @@ id<MTLFunction> function_of(const char *source, MTLFunctionType type, const char
     }
     MTLCompileOptions *how = [MTLCompileOptions new];
     how.languageVersion = MTLLanguageVersion3_1;
-    how.mathMode = MTLMathModeSafe;
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        how.mathMode = MTLMathModeSafe;
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        how.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+    }
     id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:source] options:how error:&error];
     if (!library) return say("Metal refused %s: %.600s", what, error.localizedDescription.UTF8String), nil;
     ++compiled;

@@ -67,7 +67,7 @@ void files_start(void) {
     edits_start();
 }
 
-#if HOST_MAC
+#if HOST_MAC || HOST_IOS
 #define FOLDER_HANDLE(folder) dirfd(folder)
 #else
 #define FOLDER_HANDLE(folder) (1 << 20)

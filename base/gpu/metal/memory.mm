@@ -1,5 +1,10 @@
 #include "metal.h"
 
+#if HOST_IOS
+#import <QuartzCore/CAMetalLayer.h>
+#include "../../platform/ios/ios_bridge.h"
+#endif
+
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -106,6 +111,13 @@ void encoder_end(void) {
     drawing = nil;
     computing = nil;
     copying = nil;
+}
+
+void present_drawable(id drawable) {
+    if (!drawable) return;
+    encoder_end();
+    begin();
+    [commands presentDrawable:(id<MTLDrawable>)drawable];
 }
 
 u64 render_busy(void) { return busy.load(); }
@@ -362,7 +374,13 @@ void render_fill(u64 to, u32 value, u64 size) {
 }
 
 bool render_start(void) {
+#if HOST_IOS
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)ios_metal_layer();
+    device = (layer && layer.device) ? layer.device : MTLCreateSystemDefaultDevice();
+    if (layer && !layer.device) layer.device = device;
+#else
     device = MTLCreateSystemDefaultDevice();
+#endif
     if (!device) return false;
     queue = [device newCommandQueueWithMaxCommandBufferCount:256];
     fence = [device newFence];

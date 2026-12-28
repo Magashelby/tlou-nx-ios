@@ -7,10 +7,16 @@
 extern "C" {
 #endif
 
+#if HOST_IOS
+#define DEFAULT_BUTTONS "ps4"
+#else
+#define DEFAULT_BUTTONS "nintendo"
+#endif
+
 #define SETTINGS(X) \
     X(GAME, GAME_LANGUAGE, TEXT, "auto", "Language the game is told: auto takes the one of the console, or a PS4 number: 1 English, 8 Russian") \
     X(GAME, LOADING_MS, NUMBER, "0", "Milliseconds a frame may spend on loading behind a loading screen, for games that can use it; 0 one step a frame") \
-    X(GAME, BUTTONS, TEXT, "nintendo", "nintendo: A confirms, B goes back, the game shows the buttons of the console; ps4: every button by its place, the signs of the PS4") \
+    X(GAME, BUTTONS, TEXT, DEFAULT_BUTTONS, "nintendo: A confirms, B goes back, the game shows the buttons of the console; ps4: every button by its place, the signs of the PS4") \
     X(GAME, RUMBLE, NUMBER, "2", "Strength of the vibration: 0 off, 1 weak, 2 medium, 3 strong") \
     X(GAME, GYRO, SWITCH, "1", "Aim by turning the console or the controller while the aim button is held") \
     X(GAME, GYRO_SPEED, NUMBER, "2", "How far the aim follows the turn: 1 low, 2 medium, 3 high") \

@@ -1,4 +1,7 @@
 #include "metal.h"
+#if HOST_IOS
+#include "bc_decode.h"
+#endif
 
 #include <algorithm>
 #include <map>
@@ -25,7 +28,11 @@ id<MTLTexture> nothing[4];
 u64 loads, stores, made, depths_resized, bytes_total, longest, cleaned, cubes_torn, cube_torn, answers;
 u64 *touched;
 
+#if HOST_IOS
+constexpr u64 PAGES = 1ull << 20, KEEP_FRAMES = 60, CLEAN_FRAMES = 30;
+#else
 constexpr u64 PAGES = 1ull << 20, KEEP_FRAMES = 120, CLEAN_FRAMES = 30;
+#endif
 enum Access { READ, WRITE };
 
 constexpr u32 RECENT = 2048, ALTERED = 4096, FACES = 6;
@@ -57,7 +64,41 @@ u64 fingerprint(u64 at, u64 size) {
 std::vector<Image *> unchanged_around(u64 at, u64 size);
 Leaving<Span, Image> leaving(touched_last, fingerprint, unchanged_around);
 
+#if HOST_IOS
+bool compressed(MTLPixelFormat format) {
+    (void)format;
+    return false;
+}
+
+bool is_compressed_image(const Image *image) { return image->surface.block; }
+
+MTLPixelFormat linear(MTLPixelFormat format) {
+    switch (format) {
+    case MTLPixelFormatRGBA8Unorm_sRGB: return MTLPixelFormatRGBA8Unorm;
+    case MTLPixelFormatR8Unorm_sRGB: return MTLPixelFormatR8Unorm;
+    case MTLPixelFormatRG8Unorm_sRGB: return MTLPixelFormatRG8Unorm;
+    default: return format;
+    }
+}
+
+bool supports_shader_write(MTLPixelFormat format) {
+    switch (format) {
+    case MTLPixelFormatRGB9E5Float:
+    case MTLPixelFormatRGBA8Unorm_sRGB:
+    case MTLPixelFormatR8Unorm_sRGB:
+    case MTLPixelFormatRG8Unorm_sRGB:
+    case MTLPixelFormatB5G6R5Unorm:
+    case MTLPixelFormatBGR5A1Unorm:
+    case MTLPixelFormatABGR4Unorm:
+        return false;
+    default:
+        return true;
+    }
+}
+#else
 bool compressed(MTLPixelFormat format) { return format >= MTLPixelFormatBC1_RGBA && format <= MTLPixelFormatBC7_RGBAUnorm_sRGB; }
+
+bool is_compressed_image(const Image *image) { return compressed(image->format); }
 
 MTLPixelFormat linear(MTLPixelFormat format) {
     switch (format) {
@@ -68,6 +109,9 @@ MTLPixelFormat linear(MTLPixelFormat format) {
     default: return format;
     }
 }
+
+bool supports_shader_write(MTLPixelFormat format) { return format != MTLPixelFormatRGB9E5Float; }
+#endif
 
 void levels_forget(Image *image) {
     for (u32 k = 1; k < image->surface.levels; ++k) {
@@ -114,13 +158,31 @@ void load(Image *image) {
     for (u32 k = 0; k < surface.levels; ++k) {
         const Level &level = image->levels[k];
         u64 row = (u64)level.columns * surface.bits / 8, slice = row * level.rows;
+        u32 width = surface.width >> k ? surface.width >> k : 1, height = surface.height >> k ? surface.height >> k : 1;
+        MTLBlitOption how = image->format == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone;
+#if HOST_IOS
+        if (surface.block) {
+            std::vector<u8> bc_tmp(slice * level.slices);
+            if (image->filled) std::fill_n((u32 *)bc_tmp.data(), (slice * level.slices + 3) / 4, image->fill);
+            else for (u32 s = 0; s < level.slices; ++s) surface_read(&surface, &level, from, s, bc_tmp.data() + slice * s, row);
+            picture_loaded(image->address, k, surface.width, surface.height, surface.bits, bc_tmp.data(), row);
+            u32 bpp = bc_decoded_bpp(image->data_format);
+            u64 dst_row = (u64)width * bpp, dst_slice = dst_row * height;
+            u8 *data;
+            Span span = upload_room(dst_slice * level.slices, &data);
+            for (u32 s = 0; s < level.slices; ++s)
+                bc_decode_slice(image->data_format, image->is_signed, width, height, bc_tmp.data() + slice * s, row, data + dst_slice * s, dst_row);
+            for (u32 s = 0; s < (surface.volume ? 1 : level.slices); ++s)
+                [blit_encoder() copyFromBuffer:span.buffer sourceOffset:span.offset + dst_slice * s sourceBytesPerRow:dst_row sourceBytesPerImage:dst_slice sourceSize:MTLSizeMake(width, height, surface.volume ? level.slices : 1)
+                                     toTexture:image->texture destinationSlice:s destinationLevel:k destinationOrigin:MTLOriginMake(0, 0, 0) options:how];
+            continue;
+        }
+#endif
         u8 *data;
         Span span = upload_room(slice * level.slices, &data);
         if (image->filled) std::fill_n((u32 *)data, (slice * level.slices + 3) / 4, image->fill);
         else for (u32 s = 0; s < level.slices; ++s) surface_read(&surface, &level, from, s, data + slice * s, row);
         picture_loaded(image->address, k, surface.width, surface.height, surface.bits, data, row);
-        u32 width = surface.width >> k ? surface.width >> k : 1, height = surface.height >> k ? surface.height >> k : 1;
-        MTLBlitOption how = image->format == MTLPixelFormatDepth32Float_Stencil8 ? MTLBlitOptionDepthFromDepthStencil : MTLBlitOptionNone;
         for (u32 s = 0; s < (surface.volume ? 1 : level.slices); ++s)
             [blit_encoder() copyFromBuffer:span.buffer sourceOffset:span.offset + slice * s sourceBytesPerRow:row sourceBytesPerImage:slice sourceSize:MTLSizeMake(width, height, surface.volume ? level.slices : 1)
                                  toTexture:image->texture destinationSlice:s destinationLevel:k destinationOrigin:MTLOriginMake(0, 0, 0) options:how];
@@ -152,7 +214,12 @@ std::vector<Image *> unchanged_around(u64 at, u64 size) {
     return found;
 }
 
-bool can_store(const Image *image) { return !image->is_depth || image->surface.bits != 16 || image->format == MTLPixelFormatDepth16Unorm; }
+bool can_store(const Image *image) {
+#if HOST_IOS
+    if (image->surface.block) return false;
+#endif
+    return !image->is_depth || image->surface.bits != 16 || image->format == MTLPixelFormatDepth16Unorm;
+}
 
 void copy_out(const Image *image, u32 k, id<MTLBuffer> buffer, u64 offset) {
     const Surface &surface = image->surface;
@@ -267,17 +334,18 @@ id<MTLTexture> create(const Surface &surface, MTLPixelFormat format, bool depth)
     about.storageMode = MTLStorageModePrivate;
     about.hazardTrackingMode = MTLHazardTrackingModeUntracked;
     about.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
-    if (!compressed(format)) about.usage |= MTLTextureUsageRenderTarget;
-    if (!compressed(format) && !depth && format != MTLPixelFormatRGB9E5Float) about.usage |= MTLTextureUsageShaderWrite;
+    if (!surface.block && !compressed(format)) about.usage |= MTLTextureUsageRenderTarget;
+    if (!surface.block && !compressed(format) && !depth && supports_shader_write(format)) about.usage |= MTLTextureUsageShaderWrite;
     id<MTLTexture> texture = [device newTextureWithDescriptor:about];
     if (!texture) stop("Metal refused a texture %ux%ux%u, %u layers, %u levels, format %lu", surface.width, surface.height, surface.depth, surface.layers, surface.levels, (unsigned long)format);
     return texture;
 }
 
-bool fits(const Image *image, const Surface &wanted, const Level &level, MTLPixelFormat format, bool depth) {
+bool fits(const Image *image, const Surface &wanted, const Level &level, MTLPixelFormat format, bool depth, u32 data_fmt = 0, bool is_signed = false) {
     const Surface &have = image->surface;
     return have.bits == wanted.bits && have.block == wanted.block && have.volume == wanted.volume && image->levels[0].pitch == level.pitch && image->levels[0].height == level.height &&
-           have.levels >= wanted.levels && have.layers >= wanted.layers && have.depth >= wanted.depth && have.tile_mode == wanted.tile_mode && (!depth || image->is_depth) && (!wanted.block || linear(image->format) == linear(format));
+           have.levels >= wanted.levels && have.layers >= wanted.layers && have.depth >= wanted.depth && have.tile_mode == wanted.tile_mode && (!depth || image->is_depth) &&
+           (!wanted.block || (linear(image->format) == linear(format) && (!data_fmt || (image->data_format == data_fmt && image->is_signed == is_signed))));
 }
 
 u32 levels_most(const Surface &surface) { return 32 - (u32)__builtin_clz(MAX(MAX(surface.width, surface.height), surface.volume ? surface.depth : 1)); }
@@ -298,7 +366,7 @@ void resize(Image *image, const Surface &wanted) {
     image->surface = surface;
     image->views.clear();
     if (image->is_depth) layers_empty(image);
-    for (u32 k = 0; k < surface.levels && !compressed(image->format); ++k)
+    for (u32 k = 0; k < surface.levels && !is_compressed_image(image); ++k)
         for (u32 s = 0; s < layers; ++s) {
             u32 width = MIN(from.width >> k, texture.width >> k), height = MIN(from.height >> k, texture.height >> k);
             [blit_encoder() copyFromTexture:from sourceSlice:s sourceLevel:k sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(width ? width : 1, height ? height : 1, 1)
@@ -309,11 +377,11 @@ void resize(Image *image, const Surface &wanted) {
     bytes_total += image->bytes;
     longest = MAX(longest, image->bytes);
     levels_remember(image);
-    if (compressed(image->format)) return load(image);
+    if (is_compressed_image(image)) return load(image);
     image->print = fingerprint(image->address, image->bytes);
 }
 
-Place find(u64 address, const Surface &wanted, MTLPixelFormat format, bool depth, bool exact, Access access) {
+Place find(u64 address, const Surface &wanted, MTLPixelFormat format, bool depth, bool exact, Access access, u32 data_fmt = 0, bool is_signed = false) {
     Level levels[MAX_LEVELS];
     u64 bytes = surface_layout(&wanted, levels);
     if (access == WRITE && wanted.levels == 1 && !depth) {
@@ -324,14 +392,14 @@ Place find(u64 address, const Surface &wanted, MTLPixelFormat format, bool depth
         if (best.image) return best;
         auto whole = images.equal_range(address);
         for (auto at = whole.first; at != whole.second; ++at)
-            if (at->second->surface.levels > 1 && !at->second->surface.volume && fits(at->second, wanted, levels[0], format, depth)) return {at->second, 0};
+            if (at->second->surface.levels > 1 && !at->second->surface.volume && fits(at->second, wanted, levels[0], format, depth, data_fmt, is_signed)) return {at->second, 0};
     }
     auto range = images.equal_range(address);
     for (auto at = range.first; at != range.second; ++at) {
         Image *image = at->second;
         Surface there = wanted;
         if (depth) there.layers = MIN(wanted.layers, image->surface.layers);
-        if (!fits(image, there, levels[0], format, depth)) continue;
+        if (!fits(image, there, levels[0], format, depth, data_fmt, is_signed)) continue;
         if (there.layers < wanted.layers) {
             there = image->surface;
             there.layers = wanted.layers;
@@ -348,6 +416,8 @@ Place find(u64 address, const Surface &wanted, MTLPixelFormat format, bool depth
     image->surface = wanted;
     memcpy(image->levels, levels, sizeof levels);
     image->format = format;
+    image->data_format = data_fmt;
+    image->is_signed = is_signed;
     image->is_depth = depth;
     image->fresh = true;
     image->texture = create(wanted, format, depth);
@@ -428,6 +498,15 @@ MTLPixelFormat color_format(DataFormat data, NumberFormat number) {
     case DataFormat::Format1_5_5_5: case DataFormat::Format5_5_5_1: return MTLPixelFormatBGR5A1Unorm;
     case DataFormat::Format4_4_4_4: return MTLPixelFormatABGR4Unorm;
     case DataFormat::Format5_9_9_9: return MTLPixelFormatRGB9E5Float;
+#if HOST_IOS
+    case DataFormat::FormatBc1:
+    case DataFormat::FormatBc2:
+    case DataFormat::FormatBc3:
+    case DataFormat::FormatBc7: return srgb ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
+    case DataFormat::FormatBc4: return snorm ? MTLPixelFormatR8Snorm : MTLPixelFormatR8Unorm;
+    case DataFormat::FormatBc5: return snorm ? MTLPixelFormatRG8Snorm : MTLPixelFormatRG8Unorm;
+    case DataFormat::FormatBc6: return MTLPixelFormatRGBA16Float;
+#else
     case DataFormat::FormatBc1: return srgb ? MTLPixelFormatBC1_RGBA_sRGB : MTLPixelFormatBC1_RGBA;
     case DataFormat::FormatBc2: return srgb ? MTLPixelFormatBC2_RGBA_sRGB : MTLPixelFormatBC2_RGBA;
     case DataFormat::FormatBc3: return srgb ? MTLPixelFormatBC3_RGBA_sRGB : MTLPixelFormatBC3_RGBA;
@@ -435,6 +514,7 @@ MTLPixelFormat color_format(DataFormat data, NumberFormat number) {
     case DataFormat::FormatBc5: return snorm ? MTLPixelFormatBC5_RGSnorm : MTLPixelFormatBC5_RGUnorm;
     case DataFormat::FormatBc6: return snorm ? MTLPixelFormatBC6H_RGBFloat : MTLPixelFormatBC6H_RGBUfloat;
     case DataFormat::FormatBc7: return srgb ? MTLPixelFormatBC7_RGBAUnorm_sRGB : MTLPixelFormatBC7_RGBAUnorm;
+#endif
     default: return MTLPixelFormatInvalid;
     }
 }
@@ -502,7 +582,8 @@ static Place image_search(const u32 *words, bool written, bool *kept) {
     *kept = !owner;
     if (owner && (!newest || owner->order > newest->order)) return owner->used = frame_number, Place{owner, 0};
     Access access = written ? WRITE : READ;
-    Place place = find(address, surface, format, false, true, access);
+    bool is_signed = about.GetNumberFmt() == NumberFormat::Snorm || about.GetNumberFmt() == NumberFormat::Sint;
+    Place place = find(address, surface, format, false, true, access, (u32)data, is_signed);
     if (place.image) refresh(place.image, access);
     return place;
 }
@@ -668,7 +749,7 @@ bool images_copy(u64 to, u64 from, u64 size) {
         if (image->on_gpu && image->address == from && image->bytes <= size && (!source || image->order > source->order)) source = image;
     });
     if (!source || source->order < touched_last(from, source->bytes)) return false;
-    Image *target = find(to, source->surface, source->format, source->is_depth, true, WRITE).image;
+    Image *target = find(to, source->surface, source->format, source->is_depth, true, WRITE, source->data_format, source->is_signed).image;
     if (!target || target->texture == source->texture || target->format != source->format) return false;
     for (u32 level = 0; level < source->surface.levels; ++level)
         [blit_encoder() copyFromTexture:source->texture sourceSlice:0 sourceLevel:level toTexture:target->texture destinationSlice:0 destinationLevel:level sliceCount:source->surface.volume ? 1 : source->surface.layers levelCount:1];
@@ -794,8 +875,8 @@ void images_print(void) {
     if (cubes_torn) say("  a cube without six square faces was read as black %llu times, the last one at %llx", cubes_torn, cube_torn);
     u64 kinds[3] = {}, top = 0;
     for (auto &[at, image] : images) {
-        kinds[image->on_gpu ? 0 : compressed(image->format) ? 1 : 2] += image->bytes;
-        if (compressed(image->format) && image->surface.levels > 1 && MAX(image->surface.width, image->surface.height) >= 512) top += image->levels[1].offset;
+        kinds[image->on_gpu ? 0 : is_compressed_image(image) ? 1 : 2] += image->bytes;
+        if (is_compressed_image(image) && image->surface.levels > 1 && MAX(image->surface.width, image->surface.height) >= 512) top += image->levels[1].offset;
     }
     say("  drawn %llu MB, packed textures %llu MB (top levels of the large ones %llu MB), plain textures %llu MB", kinds[0] >> 20, kinds[1] >> 20, top >> 20, kinds[2] >> 20);
     std::vector<std::pair<u32, std::string>> list;

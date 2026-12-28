@@ -39,6 +39,8 @@ struct Image {
     Surface surface;
     Level levels[MAX_LEVELS];
     MTLPixelFormat format;
+    u32 data_format;
+    bool is_signed;
     id<MTLTexture> texture;
     std::vector<View> views;
     bool on_gpu, is_depth, fresh, stale;
@@ -89,6 +91,10 @@ id<MTLRenderCommandEncoder> render_current(void);
 id<MTLComputeCommandEncoder> compute_encoder(void);
 id<MTLBlitCommandEncoder> blit_encoder(void);
 void encoder_end(void);
+void present_drawable(id drawable);
+#if HOST_IOS
+void screen_present_ios(id<MTLTexture> picture, bool reversed);
+#endif
 
 Span guest_span(u64 at);
 Span upload_room(u64 size, u8 **data);
