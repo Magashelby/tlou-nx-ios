@@ -30,10 +30,8 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: latest
-      vars:
-        # Optional: set GENERATED_ARCHIVE_URL in Codemagic Environment Variables (Secret)
-        # pointing to your private ios-generated.tar.gz created by tools/ios/recomp_on_windows.ps1
-        GENERATED_ARCHIVE_URL: ""
+      # Optional: set secret GENERATED_ARCHIVE_URL in Codemagic Environment Variables
+      # pointing to your private ios-generated.tar.gz created by tools/ios/recomp_on_windows.ps1
     cache:
       cache_paths:
         - $CM_BUILD_DIR/out/spirv-cross-ios
