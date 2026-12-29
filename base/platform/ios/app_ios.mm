@@ -10,6 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+static NSString *const kPrefSwipeCamera = @"tlou.controls.swipeCamera";
+static NSString *const kPrefSensitivity = @"tlou.controls.sensitivity";
+static NSString *const kPrefAimToggle = @"tlou.controls.aimToggle";
+static NSString *const kPrefOpacity = @"tlou.controls.opacity";
+static NSString *const kPrefScale = @"tlou.controls.scale";
+static NSString *const kPrefHaptics = @"tlou.controls.haptics";
+static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
+
 @interface MetalCanvasView : UIView
 @end
 
@@ -22,53 +30,167 @@
 }
 @end
 
-// Simple translucent virtual button for touch controls.
+// Glassmorphic translucent touch button with optional PlayStation color accent & latch state.
 @interface PadButton : UIView
+@property(nonatomic, copy) NSString *key;
 @property(nonatomic, assign) uint32_t mask;
 @property(nonatomic, assign) BOOL held;
+@property(nonatomic, assign) BOOL latched;
+@property(nonatomic, assign) BOOL isAimToggleButton;
+@property(nonatomic, assign) BOOL allowDragAim;
+@property(nonatomic, assign) BOOL isPill;
+@property(nonatomic, assign) CGSize baseSize;
+@property(nonatomic, strong) UIColor *accentColor;
 @property(nonatomic, strong) UILabel *label;
+@property(nonatomic, strong) UILabel *subLabel;
+@property(nonatomic, weak) UITouch *activeTouch;
 @end
 
 @implementation PadButton
-- (instancetype)initWithTitle:(NSString *)title mask:(uint32_t)mask frame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
+
+- (instancetype)initWithKey:(NSString *)key
+                      title:(NSString *)title
+                   subtitle:(NSString *)subtitle
+                       mask:(uint32_t)mask
+                       size:(CGSize)size
+                     accent:(UIColor *)accent
+                     isPill:(BOOL)isPill {
+    if ((self = [super initWithFrame:CGRectMake(0, 0, size.width, size.height)])) {
+        self.key = key;
         self.mask = mask;
-        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-        self.layer.cornerRadius = MIN(frame.size.width, frame.size.height) * 0.5;
-        self.layer.borderWidth = 1.2;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+        self.baseSize = size;
+        self.accentColor = accent ?: [UIColor whiteColor];
+        self.isPill = isPill;
         self.userInteractionEnabled = NO;
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:self.bounds];
-        lbl.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.42];
+        self.layer.cornerRadius = isPill ? (size.height * 0.45) : (MIN(size.width, size.height) * 0.5);
+        self.layer.borderWidth = 1.5;
+        self.layer.borderColor = [self.accentColor colorWithAlphaComponent:0.55].CGColor;
+
+        UILabel *lbl = [[UILabel alloc] init];
         lbl.text = title;
         lbl.textAlignment = NSTextAlignmentCenter;
-        lbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.85];
-        lbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+        lbl.textColor = [UIColor colorWithWhite:0.97 alpha:0.95];
+        lbl.font = [UIFont systemFontOfSize:(subtitle.length > 0 ? 15 : (size.height >= 50 ? 20 : 13))
+                                     weight:UIFontWeightBold];
         [self addSubview:lbl];
         self.label = lbl;
+
+        if (subtitle.length > 0) {
+            UILabel *sub = [[UILabel alloc] init];
+            sub.text = subtitle;
+            sub.textAlignment = NSTextAlignmentCenter;
+            sub.textColor = [UIColor colorWithWhite:0.85 alpha:0.75];
+            sub.font = [UIFont systemFontOfSize:9 weight:UIFontWeightSemibold];
+            [self addSubview:sub];
+            self.subLabel = sub;
+        }
+        [self updateAppearance];
     }
     return self;
 }
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.layer.cornerRadius = self.isPill ? (self.bounds.size.height * 0.45)
+                                          : (MIN(self.bounds.size.width, self.bounds.size.height) * 0.5);
+    if (self.subLabel) {
+        CGFloat h = self.bounds.size.height;
+        self.label.frame = CGRectMake(2, h * 0.14, self.bounds.size.width - 4, h * 0.46);
+        self.subLabel.frame = CGRectMake(2, h * 0.58, self.bounds.size.width - 4, h * 0.28);
+    } else {
+        self.label.frame = self.bounds;
+    }
+}
+
+- (void)updateAppearance {
+    BOOL active = self.held || self.latched;
+    if (self.latched && !self.held) {
+        UIColor *amber = [UIColor colorWithRed:1.0 green:0.72 blue:0.18 alpha:1.0];
+        self.backgroundColor = [amber colorWithAlphaComponent:0.38];
+        self.layer.borderColor = [amber colorWithAlphaComponent:0.95].CGColor;
+        self.layer.borderWidth = 2.0;
+    } else if (active) {
+        self.backgroundColor = [self.accentColor colorWithAlphaComponent:0.40];
+        self.layer.borderColor = [self.accentColor colorWithAlphaComponent:0.95].CGColor;
+        self.layer.borderWidth = 2.0;
+    } else {
+        self.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.42];
+        self.layer.borderColor = [self.accentColor colorWithAlphaComponent:0.50].CGColor;
+        self.layer.borderWidth = 1.4;
+    }
+    self.transform = self.held ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
+}
+
 - (void)setHeld:(BOOL)held {
     if (_held == held) return;
     _held = held;
-    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:held ? 0.38 : 0.14];
+    [self updateAppearance];
 }
+
+- (void)setLatched:(BOOL)latched {
+    if (_latched == latched) return;
+    _latched = latched;
+    [self updateAppearance];
+}
+
 @end
 
-// Full-screen multi-touch overlay: left thumbstick, right look-stick, and PS4 buttons.
+@class TouchOverlayView;
+@protocol TouchOverlayDelegate <NSObject>
+- (void)touchOverlayDidRequestMenu:(TouchOverlayView *)overlay;
+@end
+
+// Ergonomic AAA-style mobile touch overlay:
+// - Floating dynamic left stick (entire open left half)
+// - Full-area right-half swipe camera (or optional floating virtual right stick)
+// - Toggleable Aim (L2) + Fire (R2) with drag-to-aim while firing
+// - PlayStation face buttons, D-pad, claw shoulders, haptics, and drag-to-customize layout
 @interface TouchOverlayView : UIView
+@property(nonatomic, weak) id<TouchOverlayDelegate> delegate;
 @property(nonatomic, strong) NSMutableArray<PadButton *> *buttons;
+@property(nonatomic, strong) UIButton *menuButton;
+@property(nonatomic, strong) UIView *editBanner;
 @property(nonatomic, strong) UIView *leftStickBase;
 @property(nonatomic, strong) UIView *leftStickKnob;
 @property(nonatomic, strong) UIView *rightStickBase;
 @property(nonatomic, strong) UIView *rightStickKnob;
-@property(nonatomic, strong) UITouch *leftTouch;
-@property(nonatomic, strong) UITouch *rightTouch;
+@property(nonatomic, strong) UIImpactFeedbackGenerator *haptic;
+
+@property(nonatomic, weak) UITouch *leftTouch;
+@property(nonatomic, weak) UITouch *cameraTouch;
+@property(nonatomic, weak) UITouch *editDragTouch;
+@property(nonatomic, weak) PadButton *editDragButton;
 @property(nonatomic, assign) CGPoint leftOrigin;
-@property(nonatomic, assign) CGPoint rightOrigin;
+@property(nonatomic, assign) CGPoint leftRestCenter;
+@property(nonatomic, assign) CGPoint camOrigin;
+@property(nonatomic, assign) CGPoint camLastPoint;
+@property(nonatomic, assign) CGFloat camDeltaX;
+@property(nonatomic, assign) CGFloat camDeltaY;
+@property(nonatomic, assign) CGFloat camVelX;
+@property(nonatomic, assign) CGFloat camVelY;
+
 @property(nonatomic, assign) uint8_t lx, ly, rx, ry;
+@property(nonatomic, assign) BOOL aimLatched;
+@property(nonatomic, assign) uint32_t pulseMask;
+@property(nonatomic, assign) BOOL editingLayout;
+
+// User-configurable settings
+@property(nonatomic, assign) BOOL swipeCameraMode;
+@property(nonatomic, assign) float cameraSensitivity;
+@property(nonatomic, assign) BOOL aimToggleMode;
+@property(nonatomic, assign) float hudOpacity;
+@property(nonatomic, assign) float buttonScale;
+@property(nonatomic, assign) BOOL hapticsEnabled;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *customCenters;
+
+- (void)tickFrame;
+- (void)savePreferences;
+- (void)applyPreferences;
+- (void)setEditingLayout:(BOOL)editing;
+- (void)resetCustomLayout;
+- (void)pulsePortSettingsCombo;
 @end
 
 @implementation TouchOverlayView
@@ -80,207 +202,863 @@
         self.buttons = [NSMutableArray array];
         self.lx = self.ly = self.rx = self.ry = 128;
 
-        self.leftStickBase = [self makeStickRing:110];
-        self.leftStickKnob = [self makeStickKnob:48];
+        self.haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+        [self.haptic prepare];
+
+        [self loadPreferences];
+
+        self.leftStickBase = [self makeStickRing:120];
+        self.leftStickKnob = [self makeStickKnob:50];
         [self.leftStickBase addSubview:self.leftStickKnob];
         [self addSubview:self.leftStickBase];
 
-        self.rightStickBase = [self makeStickRing:110];
+        self.rightStickBase = [self makeStickRing:116];
         self.rightStickKnob = [self makeStickKnob:48];
         [self.rightStickBase addSubview:self.rightStickKnob];
+        self.rightStickBase.hidden = YES;
         [self addSubview:self.rightStickBase];
 
         [self buildButtons];
+        [self buildMenuButton];
+        [self applyPreferences];
     }
     return self;
 }
 
+- (void)loadPreferences {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    self.swipeCameraMode = ([ud objectForKey:kPrefSwipeCamera] != nil) ? [ud boolForKey:kPrefSwipeCamera] : YES;
+    self.cameraSensitivity = ([ud objectForKey:kPrefSensitivity] != nil) ? [ud floatForKey:kPrefSensitivity] : 1.25f;
+    self.aimToggleMode = ([ud objectForKey:kPrefAimToggle] != nil) ? [ud boolForKey:kPrefAimToggle] : YES;
+    self.hudOpacity = ([ud objectForKey:kPrefOpacity] != nil) ? [ud floatForKey:kPrefOpacity] : 0.78f;
+    self.buttonScale = ([ud objectForKey:kPrefScale] != nil) ? [ud floatForKey:kPrefScale] : 1.0f;
+    self.hapticsEnabled = ([ud objectForKey:kPrefHaptics] != nil) ? [ud boolForKey:kPrefHaptics] : YES;
+
+    NSDictionary *saved = [ud dictionaryForKey:kPrefCustomLayout];
+    self.customCenters = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+}
+
+- (void)savePreferences {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:self.swipeCameraMode forKey:kPrefSwipeCamera];
+    [ud setFloat:self.cameraSensitivity forKey:kPrefSensitivity];
+    [ud setBool:self.aimToggleMode forKey:kPrefAimToggle];
+    [ud setFloat:self.hudOpacity forKey:kPrefOpacity];
+    [ud setFloat:self.buttonScale forKey:kPrefScale];
+    [ud setBool:self.hapticsEnabled forKey:kPrefHaptics];
+    [ud setObject:self.customCenters forKey:kPrefCustomLayout];
+}
+
+- (void)applyPreferences {
+    for (PadButton *b in self.buttons) {
+        b.alpha = self.hudOpacity;
+        if (!self.aimToggleMode && b.isAimToggleButton) {
+            self.aimLatched = NO;
+            b.latched = NO;
+        }
+    }
+    self.leftStickBase.alpha = self.leftTouch ? self.hudOpacity : (self.hudOpacity * 0.55f);
+    self.rightStickBase.alpha = self.hudOpacity * 0.85f;
+    self.menuButton.alpha = fmaxf(0.45f, self.hudOpacity);
+    [self setNeedsLayout];
+    [self pushInputState];
+}
+
 - (UIView *)makeStickRing:(CGFloat)size {
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, size, size)];
-    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    v.backgroundColor = [UIColor colorWithRed:0.05 green:0.06 blue:0.08 alpha:0.25];
     v.layer.cornerRadius = size * 0.5;
     v.layer.borderWidth = 1.5;
-    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
     v.userInteractionEnabled = NO;
     return v;
 }
 
 - (UIView *)makeStickKnob:(CGFloat)size {
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, size, size)];
-    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.28];
+    v.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.32];
     v.layer.cornerRadius = size * 0.5;
+    v.layer.borderWidth = 1.2;
+    v.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.65].CGColor;
     v.userInteractionEnabled = NO;
     return v;
 }
 
-- (void)addPadButton:(NSString *)title mask:(uint32_t)mask {
-    PadButton *btn = [[PadButton alloc] initWithTitle:title mask:mask frame:CGRectMake(0, 0, 50, 50)];
+- (PadButton *)addButtonKey:(NSString *)key
+                      title:(NSString *)title
+                   subtitle:(NSString *)subtitle
+                       mask:(uint32_t)mask
+                       size:(CGSize)size
+                     accent:(UIColor *)accent
+                     isPill:(BOOL)isPill {
+    PadButton *btn = [[PadButton alloc] initWithKey:key
+                                              title:title
+                                           subtitle:subtitle
+                                               mask:mask
+                                               size:size
+                                             accent:accent
+                                             isPill:isPill];
     [self.buttons addObject:btn];
     [self addSubview:btn];
+    return btn;
 }
 
 - (void)buildButtons {
-    // Face buttons (Cross, Circle, Square, Triangle)
-    [self addPadButton:@"×" mask:0x4000u];
-    [self addPadButton:@"○" mask:0x2000u];
-    [self addPadButton:@"□" mask:0x8000u];
-    [self addPadButton:@"△" mask:0x1000u];
+    UIColor *psBlue = [UIColor colorWithRed:0.38 green:0.68 blue:1.0 alpha:1.0];
+    UIColor *psRed = [UIColor colorWithRed:1.0 green:0.42 blue:0.42 alpha:1.0];
+    UIColor *psPink = [UIColor colorWithRed:0.95 green:0.52 blue:0.85 alpha:1.0];
+    UIColor *psGreen = [UIColor colorWithRed:0.35 green:0.90 blue:0.62 alpha:1.0];
+    UIColor *amber = [UIColor colorWithRed:1.0 green:0.74 blue:0.25 alpha:1.0];
+    UIColor *crimson = [UIColor colorWithRed:1.0 green:0.36 blue:0.32 alpha:1.0];
+    UIColor *neutral = [UIColor colorWithWhite:0.92 alpha:1.0];
 
-    // Shoulders & Triggers
-    [self addPadButton:@"L2" mask:0x100u];
-    [self addPadButton:@"L1" mask:0x400u];
-    [self addPadButton:@"R1" mask:0x800u];
-    [self addPadButton:@"R2" mask:0x200u];
+    // 0..3: PlayStation face buttons
+    [self addButtonKey:@"cross" title:@"×" subtitle:nil mask:0x4000u size:CGSizeMake(52, 52) accent:psBlue isPill:NO];
+    [self addButtonKey:@"circle" title:@"○" subtitle:nil mask:0x2000u size:CGSizeMake(52, 52) accent:psRed isPill:NO];
+    [self addButtonKey:@"square" title:@"□" subtitle:nil mask:0x8000u size:CGSizeMake(52, 52) accent:psPink isPill:NO];
+    [self addButtonKey:@"triangle" title:@"△" subtitle:nil mask:0x1000u size:CGSizeMake(52, 52) accent:psGreen isPill:NO];
 
-    // D-pad
-    [self addPadButton:@"▲" mask:0x10u];
-    [self addPadButton:@"▶" mask:0x20u];
-    [self addPadButton:@"▼" mask:0x40u];
-    [self addPadButton:@"◀" mask:0x80u];
+    // 4..5: Ergonomic thumb Combat buttons (Aim L2 toggle + Fire R2 with drag-aim)
+    PadButton *aimThumb = [self addButtonKey:@"aim"
+                                       title:@"AIM"
+                                    subtitle:@"L2"
+                                        mask:0x100u
+                                        size:CGSizeMake(56, 56)
+                                      accent:amber
+                                      isPill:NO];
+    aimThumb.isAimToggleButton = YES;
 
-    // L3, R3, Options, Touchpad, Settings combo (L1 + R1 + Touch)
-    [self addPadButton:@"L3" mask:0x2u];
-    [self addPadButton:@"R3" mask:0x4u];
-    [self addPadButton:@"OPT" mask:0x8u];
-    [self addPadButton:@"PAD" mask:0x100000u];
-    [self addPadButton:@"⚙" mask:(0x400u | 0x800u | 0x100000u)];
+    PadButton *fireThumb = [self addButtonKey:@"fire"
+                                        title:@"FIRE"
+                                     subtitle:@"R2"
+                                         mask:0x200u
+                                         size:CGSizeMake(62, 62)
+                                       accent:crimson
+                                       isPill:NO];
+    fireThumb.allowDragAim = YES;
+
+    // 6..9: Top shoulder/trigger pills (claw-friendly)
+    [self addButtonKey:@"l2_top" title:@"L2" subtitle:nil mask:0x100u size:CGSizeMake(58, 34) accent:amber isPill:YES];
+    [self addButtonKey:@"l1_top" title:@"L1 RUN" subtitle:nil mask:0x400u size:CGSizeMake(68, 34) accent:neutral isPill:YES];
+    [self addButtonKey:@"r1_top" title:@"R1" subtitle:nil mask:0x800u size:CGSizeMake(56, 34) accent:neutral isPill:YES];
+    PadButton *r2Top = [self addButtonKey:@"r2_top" title:@"R2" subtitle:nil mask:0x200u size:CGSizeMake(58, 34) accent:crimson isPill:YES];
+    r2Top.allowDragAim = YES;
+
+    // 10..13: D-pad (weapons / medkit / throwables)
+    [self addButtonKey:@"dpad_up" title:@"▲" subtitle:nil mask:0x10u size:CGSizeMake(38, 38) accent:neutral isPill:NO];
+    [self addButtonKey:@"dpad_right" title:@"▶" subtitle:nil mask:0x20u size:CGSizeMake(38, 38) accent:neutral isPill:NO];
+    [self addButtonKey:@"dpad_down" title:@"▼" subtitle:nil mask:0x40u size:CGSizeMake(38, 38) accent:neutral isPill:NO];
+    [self addButtonKey:@"dpad_left" title:@"◀" subtitle:nil mask:0x80u size:CGSizeMake(38, 38) accent:neutral isPill:NO];
+
+    // 14..17: Utility buttons (L3, R3 Flashlight, Options, Touchpad/Backpack)
+    [self addButtonKey:@"l3" title:@"L3" subtitle:nil mask:0x2u size:CGSizeMake(44, 32) accent:neutral isPill:YES];
+    [self addButtonKey:@"r3" title:@"R3 ☀" subtitle:nil mask:0x4u size:CGSizeMake(54, 32) accent:neutral isPill:YES];
+    [self addButtonKey:@"opt" title:@"OPT" subtitle:nil mask:0x8u size:CGSizeMake(52, 30) accent:neutral isPill:YES];
+    [self addButtonKey:@"pad" title:@"BAG" subtitle:nil mask:0x100000u size:CGSizeMake(52, 30) accent:neutral isPill:YES];
+
+    // 18: Thumb Sprint shortcut next to left stick
+    [self addButtonKey:@"run_thumb" title:@"RUN" subtitle:nil mask:0x400u size:CGSizeMake(54, 34) accent:neutral isPill:YES];
+}
+
+- (void)buildMenuButton {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:@"⚙ HUD" forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor colorWithWhite:0.95 alpha:0.92] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    btn.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:0.48];
+    btn.layer.cornerRadius = 14;
+    btn.layer.borderWidth = 1.2;
+    btn.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    [btn addTarget:self action:@selector(onMenuButtonTap) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:btn];
+    self.menuButton = btn;
+}
+
+- (void)onMenuButtonTap {
+    if (self.editingLayout) {
+        [self setEditingLayout:NO];
+        [self savePreferences];
+        return;
+    }
+    [self.delegate touchOverlayDidRequestMenu:self];
+}
+
+- (void)setEditingLayout:(BOOL)editing {
+    _editingLayout = editing;
+    [self.menuButton setTitle:(editing ? @"✓ DONE" : @"⚙ HUD") forState:UIControlStateNormal];
+    self.menuButton.layer.borderColor =
+        editing ? [UIColor colorWithRed:0.35 green:0.90 blue:0.62 alpha:0.95].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    for (PadButton *b in self.buttons) {
+        b.held = NO;
+        b.activeTouch = nil;
+        b.layer.borderWidth = editing ? 2.2 : 1.4;
+        if (editing) {
+            b.layer.borderColor = [UIColor colorWithRed:0.35 green:0.90 blue:0.62 alpha:0.95].CGColor;
+        } else {
+            [b updateAppearance];
+        }
+    }
+    if (editing) {
+        self.leftTouch = nil;
+        self.cameraTouch = nil;
+        self.lx = self.ly = self.rx = self.ry = 128;
+        [self pushInputState];
+    }
+    if (!self.editBanner && editing) {
+        UILabel *banner = [[UILabel alloc] init];
+        banner.text = @"Drag any button to reposition • Tap ✓ DONE to save";
+        banner.textColor = [UIColor whiteColor];
+        banner.backgroundColor = [UIColor colorWithRed:0.08 green:0.35 blue:0.22 alpha:0.88];
+        banner.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+        banner.textAlignment = NSTextAlignmentCenter;
+        banner.layer.cornerRadius = 12;
+        banner.clipsToBounds = YES;
+        [self addSubview:banner];
+        self.editBanner = banner;
+    }
+    if (self.editBanner) {
+        self.editBanner.hidden = !editing;
+        [self setNeedsLayout];
+    }
+}
+
+- (void)resetCustomLayout {
+    [self.customCenters removeAllObjects];
+    [self savePreferences];
+    [self setNeedsLayout];
+}
+
+- (void)pulsePortSettingsCombo {
+    self.pulseMask = (0x400u | 0x800u | 0x100000u);
+    [self pushInputState];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(160 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.pulseMask = 0;
+        [strongSelf pushInputState];
+    });
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width;
     CGFloat h = self.bounds.size.height;
+    if (w < 10 || h < 10) return;
+
     UIEdgeInsets safe = self.safeAreaInsets;
-    CGFloat left = safe.left + 16;
-    CGFloat right = w - safe.right - 16;
-    CGFloat top = safe.top + 12;
-    CGFloat bottom = h - safe.bottom - 16;
+    CGFloat left = safe.left + 12;
+    CGFloat right = w - safe.right - 12;
+    CGFloat top = safe.top + 10;
+    CGFloat bottom = h - safe.bottom - 12;
+    CGFloat s = self.buttonScale;
 
-    // Sticks
-    self.leftStickBase.center = CGPointMake(left + 72, bottom - 72);
-    self.leftStickKnob.center = CGPointMake(55, 55);
-    self.rightStickBase.center = CGPointMake(right - 165, bottom - 68);
-    self.rightStickKnob.center = CGPointMake(55, 55);
+    // Resting left stick position (floating origin snaps to thumb on touch)
+    self.leftRestCenter = CGPointMake(left + 78, bottom - 78);
+    if (!self.leftTouch) {
+        self.leftStickBase.center = self.leftRestCenter;
+        self.leftStickKnob.center = CGPointMake(self.leftStickBase.bounds.size.width * 0.5,
+                                                self.leftStickBase.bounds.size.height * 0.5);
+    }
 
-    auto place = ^(NSUInteger idx, CGFloat cx, CGFloat cy, CGFloat bw, CGFloat bh) {
+    auto place = ^(NSUInteger idx, CGFloat defaultCx, CGFloat defaultCy) {
         PadButton *b = self.buttons[idx];
+        CGFloat bw = round(b.baseSize.width * s);
+        CGFloat bh = round(b.baseSize.height * s);
+        CGFloat cx = defaultCx;
+        CGFloat cy = defaultCy;
+        NSArray<NSNumber *> *custom = self.customCenters[b.key];
+        if (custom.count == 2) {
+            cx = (CGFloat)custom[0].doubleValue * w;
+            cy = (CGFloat)custom[1].doubleValue * h;
+        }
+        b.transform = CGAffineTransformIdentity;
         b.frame = CGRectMake(cx - bw * 0.5, cy - bh * 0.5, bw, bh);
-        b.layer.cornerRadius = MIN(bw, bh) * 0.5;
+        if (b.held) b.transform = CGAffineTransformMakeScale(0.92, 0.92);
     };
 
-    // Face diamond on right side
-    CGFloat fx = right - 68, fy = bottom - 95, step = 46;
-    place(0, fx, fy + step, 48, 48);        // Cross
-    place(1, fx + step, fy, 48, 48);        // Circle
-    place(2, fx - step, fy, 48, 48);        // Square
-    place(3, fx, fy - step, 48, 48);        // Triangle
+    // Face diamond (bottom-right, spacious & ergonomic)
+    CGFloat fx = right - 78 * s, fy = bottom - 92 * s, fstep = 52 * s;
+    place(0, fx, fy + fstep);              // Cross
+    place(1, fx + fstep, fy);              // Circle
+    place(2, fx - fstep, fy);              // Square
+    place(3, fx, fy - fstep);              // Triangle
 
-    // Top shoulders/triggers
-    place(4, left + 36, top + 24, 62, 36);  // L2
-    place(5, left + 108, top + 24, 58, 36); // L1
-    place(6, right - 108, top + 24, 58, 36);// R1
-    place(7, right - 36, top + 24, 62, 36); // R2
+    // Combat Aim (L2) + Fire (R2) right next to face diamond for 2-thumb play
+    place(4, right - 186 * s, bottom - 52 * s);   // AIM (L2 toggle)
+    place(5, right - 186 * s, bottom - 124 * s);  // FIRE (R2 + drag aim)
 
-    // Compact D-pad above left stick
-    CGFloat dx = left + 56, dy = top + 102, dstep = 34;
-    place(8, dx, dy - dstep, 36, 36);       // Up
-    place(9, dx + dstep, dy, 36, 36);       // Right
-    place(10, dx, dy + dstep, 36, 36);      // Down
-    place(11, dx - dstep, dy, 36, 36);      // Left
+    // Top-left claw row
+    place(6, left + 36, top + 20);                // L2 hold
+    place(7, left + 106, top + 20);               // L1 sprint
+    place(14, left + 170, top + 20);              // L3
 
-    // L3 / R3
-    place(12, left + 150, bottom - 32, 42, 34);  // L3
-    place(13, right - 242, bottom - 32, 42, 34); // R3
+    // Top-right claw row
+    place(9, right - 36, top + 20);               // R2
+    place(8, right - 102, top + 20);              // R1 (Listen)
+    place(15, right - 166, top + 20);             // R3 (Flashlight)
 
-    // Center-top Options, Touchpad, Settings
-    place(14, w * 0.5 + 56, top + 22, 54, 30);   // OPT
-    place(15, w * 0.5 - 56, top + 22, 54, 30);   // PAD
-    place(16, w * 0.5, top + 22, 38, 30);        // Settings menu
+    // D-pad (mid-left, above left stick)
+    CGFloat dx = left + 56, dy = top + 106, dstep = 38 * s;
+    place(10, dx, dy - dstep);                    // Up
+    place(11, dx + dstep, dy);                    // Right
+    place(12, dx, dy + dstep);                    // Down
+    place(13, dx - dstep, dy);                    // Left
+
+    // Top-center utility bar: BAG (PAD) | ⚙ HUD | OPT
+    self.menuButton.frame = CGRectMake(w * 0.5 - 32, top + 5, 64, 28);
+    place(17, w * 0.5 - 66, top + 19);            // BAG (Touchpad)
+    place(16, w * 0.5 + 66, top + 19);            // OPT (Pause)
+
+    // Thumb Sprint pill beside left stick
+    place(18, left + 162, bottom - 34);           // RUN (L1)
+
+    if (self.editBanner) {
+        self.editBanner.frame = CGRectMake(w * 0.5 - 190, top + 40, 380, 28);
+    }
 }
 
-- (void)updateStateWithEvent:(UIEvent *)event {
-    NSSet<UITouch *> *all = [event allTouches];
-    uint32_t mask = 0;
-
-    for (PadButton *b in self.buttons) b.held = NO;
-
-    for (UITouch *t in all) {
-        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
-            if (t == self.leftTouch) {
-                self.leftTouch = nil;
-                self.lx = 128;
-                self.ly = 128;
-                self.leftStickKnob.center = CGPointMake(55, 55);
+- (PadButton *)hitTestButtonAt:(CGPoint)p excludeActive:(BOOL)excludeActive {
+    PadButton *best = nil;
+    CGFloat bestDist = 1e9;
+    for (PadButton *b in self.buttons) {
+        if (excludeActive && b.activeTouch != nil) continue;
+        CGRect hitRect = CGRectInset(b.frame, -8, -8);
+        if (CGRectContainsPoint(hitRect, p)) {
+            CGFloat d = hypot(p.x - b.center.x, p.y - b.center.y);
+            if (d < bestDist) {
+                bestDist = d;
+                best = b;
             }
-            if (t == self.rightTouch) {
-                self.rightTouch = nil;
-                self.rx = 128;
-                self.ry = 128;
-                self.rightStickKnob.center = CGPointMake(55, 55);
-            }
-            continue;
-        }
-
-        CGPoint p = [t locationInView:self];
-
-        // Check buttons first unless already bound to a stick
-        BOOL hitButton = NO;
-        if (t != self.leftTouch && t != self.rightTouch) {
-            for (PadButton *b in self.buttons) {
-                if (CGRectContainsPoint(CGRectInset(b.frame, -6, -6), p)) {
-                    b.held = YES;
-                    mask |= b.mask;
-                    hitButton = YES;
-                    break;
-                }
-            }
-        }
-        if (hitButton) continue;
-
-        if (t == self.leftTouch || (!self.leftTouch && CGRectContainsPoint(CGRectInset(self.leftStickBase.frame, -28, -28), p))) {
-            if (!self.leftTouch) {
-                self.leftTouch = t;
-                self.leftOrigin = self.leftStickBase.center;
-            }
-            CGFloat dx = p.x - self.leftOrigin.x;
-            CGFloat dy = p.y - self.leftOrigin.y;
-            CGFloat radius = 48.0;
-            CGFloat dist = hypot(dx, dy);
-            if (dist > radius) {
-                dx = dx / dist * radius;
-                dy = dy / dist * radius;
-            }
-            self.leftStickKnob.center = CGPointMake(55 + dx, 55 + dy);
-            self.lx = (uint8_t)lround(128.0 + (dx / radius) * 127.0);
-            self.ly = (uint8_t)lround(128.0 + (dy / radius) * 127.0);
-        } else if (t == self.rightTouch || (!self.rightTouch && CGRectContainsPoint(CGRectInset(self.rightStickBase.frame, -34, -34), p))) {
-            if (!self.rightTouch) {
-                self.rightTouch = t;
-                self.rightOrigin = self.rightStickBase.center;
-            }
-            CGFloat dx = p.x - self.rightOrigin.x;
-            CGFloat dy = p.y - self.rightOrigin.y;
-            CGFloat radius = 48.0;
-            CGFloat dist = hypot(dx, dy);
-            if (dist > radius) {
-                dx = dx / dist * radius;
-                dy = dy / dist * radius;
-            }
-            self.rightStickKnob.center = CGPointMake(55 + dx, 55 + dy);
-            self.rx = (uint8_t)lround(128.0 + (dx / radius) * 127.0);
-            self.ry = (uint8_t)lround(128.0 + (dy / radius) * 127.0);
         }
     }
+    return best;
+}
+
+- (void)triggerHaptic {
+    if (!self.hapticsEnabled) return;
+    [self.haptic impactOccurredWithIntensity:0.55];
+    [self.haptic prepare];
+}
+
+- (void)updateLeftStickWithPoint:(CGPoint)p {
+    CGFloat dx = p.x - self.leftOrigin.x;
+    CGFloat dy = p.y - self.leftOrigin.y;
+    CGFloat radius = 52.0;
+    CGFloat dist = hypot(dx, dy);
+    if (dist > radius) {
+        dx = dx / dist * radius;
+        dy = dy / dist * radius;
+        dist = radius;
+    }
+    CGFloat half = self.leftStickBase.bounds.size.width * 0.5;
+    self.leftStickKnob.center = CGPointMake(half + dx, half + dy);
+
+    // Subtle deadzone + non-linear precision curve for stealth walking
+    CGFloat deadzone = 4.0;
+    if (dist <= deadzone) {
+        self.lx = 128;
+        self.ly = 128;
+        return;
+    }
+    CGFloat norm = (dist - deadzone) / (radius - deadzone);
+    CGFloat curved = 0.35 * norm + 0.65 * norm * norm;
+    CGFloat nx = (dx / dist) * curved;
+    CGFloat ny = (dy / dist) * curved;
+    self.lx = (uint8_t)lround(128.0 + nx * 127.0);
+    self.ly = (uint8_t)lround(128.0 + ny * 127.0);
+}
+
+- (void)updateRightVirtualStickWithPoint:(CGPoint)p {
+    CGFloat dx = p.x - self.camOrigin.x;
+    CGFloat dy = p.y - self.camOrigin.y;
+    CGFloat radius = 50.0;
+    CGFloat dist = hypot(dx, dy);
+    if (dist > radius) {
+        dx = dx / dist * radius;
+        dy = dy / dist * radius;
+        dist = radius;
+    }
+    CGFloat half = self.rightStickBase.bounds.size.width * 0.5;
+    self.rightStickKnob.center = CGPointMake(half + dx, half + dy);
+
+    CGFloat deadzone = 4.0;
+    if (dist <= deadzone) {
+        self.rx = 128;
+        self.ry = 128;
+        return;
+    }
+    CGFloat norm = (dist - deadzone) / (radius - deadzone);
+    CGFloat curved = (0.30 * norm + 0.70 * norm * norm) * fminf(1.5f, self.cameraSensitivity);
+    if (curved > 1.0) curved = 1.0;
+    CGFloat nx = (dx / dist) * curved;
+    CGFloat ny = (dy / dist) * curved;
+    self.rx = (uint8_t)lround(128.0 + nx * 127.0);
+    self.ry = (uint8_t)lround(128.0 + ny * 127.0);
+}
+
+- (void)pushInputState {
+    uint32_t mask = self.pulseMask;
+    for (PadButton *b in self.buttons) {
+        if (b.held || b.latched) mask |= b.mask;
+    }
+    if (self.aimLatched) mask |= 0x100u;
 
     ios_touch_set_buttons(mask);
     ios_touch_set_sticks(self.lx, self.ly, self.rx, self.ry);
     ios_touch_set_triggers((mask & 0x100u) ? 255 : 0, (mask & 0x200u) ? 255 : 0);
 }
 
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self updateStateWithEvent:event]; }
-- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self updateStateWithEvent:event]; }
-- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self updateStateWithEvent:event]; }
-- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [self updateStateWithEvent:event]; }
+- (void)tickFrame {
+    if (self.editingLayout || !self.swipeCameraMode) return;
+
+    if (self.cameraTouch) {
+        // Convert accumulated touch delta per frame into DualShock 4 right-stick velocity
+        CGFloat dx = self.camDeltaX;
+        CGFloat dy = self.camDeltaY;
+        self.camDeltaX = 0;
+        self.camDeltaY = 0;
+
+        // ~16 pt per 60Hz frame at 1.0x sensitivity = full stick deflection
+        CGFloat gain = 7.8 * (CGFloat)self.cameraSensitivity;
+        // Slightly finer precision while aiming (L2)
+        BOOL aiming = self.aimLatched;
+        if (!aiming) {
+            for (PadButton *b in self.buttons) {
+                if (b.held && (b.mask & 0x100u)) {
+                    aiming = YES;
+                    break;
+                }
+            }
+        }
+        if (aiming) gain *= 0.65;
+
+        CGFloat targetX = dx * gain;
+        CGFloat targetY = dy * gain;
+        self.camVelX = self.camVelX * 0.35 + targetX * 0.65;
+        self.camVelY = self.camVelY * 0.35 + targetY * 0.65;
+
+        if (fabs(self.camVelX) < 0.7) self.camVelX = 0;
+        if (fabs(self.camVelY) < 0.7) self.camVelY = 0;
+
+        CGFloat cx = fmax(-127.0, fmin(127.0, self.camVelX));
+        CGFloat cy = fmax(-127.0, fmin(127.0, self.camVelY));
+        uint8_t newRx = (uint8_t)lround(128.0 + cx);
+        uint8_t newRy = (uint8_t)lround(128.0 + cy);
+        if (newRx != self.rx || newRy != self.ry) {
+            self.rx = newRx;
+            self.ry = newRy;
+            [self pushInputState];
+        }
+    } else if (self.rx != 128 || self.ry != 128) {
+        self.camVelX = 0;
+        self.camVelY = 0;
+        self.rx = 128;
+        self.ry = 128;
+        [self pushInputState];
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (self.editingLayout) {
+        UITouch *t = touches.anyObject;
+        if (!t || self.editDragTouch) return;
+        CGPoint p = [t locationInView:self];
+        PadButton *hit = [self hitTestButtonAt:p excludeActive:NO];
+        if (hit) {
+            self.editDragTouch = t;
+            self.editDragButton = hit;
+            hit.center = p;
+        }
+        return;
+    }
+
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    UIEdgeInsets safe = self.safeAreaInsets;
+
+    for (UITouch *t in touches) {
+        CGPoint p = [t locationInView:self];
+        PadButton *hit = [self hitTestButtonAt:p excludeActive:YES];
+        if (hit) {
+            [self triggerHaptic];
+            if (hit.isAimToggleButton && self.aimToggleMode) {
+                self.aimLatched = !self.aimLatched;
+                hit.latched = self.aimLatched;
+                hit.activeTouch = t;
+                hit.held = YES;
+            } else {
+                hit.activeTouch = t;
+                hit.held = YES;
+                if (hit.mask == 0x8u || hit.mask == 0x100000u) {
+                    self.aimLatched = NO;
+                    for (PadButton *b in self.buttons) {
+                        if (b.isAimToggleButton) b.latched = NO;
+                    }
+                }
+            }
+            // Allow dragging the Fire button to steer camera while shooting
+            if (hit.allowDragAim && !self.cameraTouch && self.swipeCameraMode) {
+                self.cameraTouch = t;
+                self.camOrigin = p;
+                self.camLastPoint = p;
+                self.camDeltaX = 0;
+                self.camDeltaY = 0;
+            }
+            continue;
+        }
+
+        // Open left half -> Floating dynamic left stick
+        if (p.x < w * 0.45 && !self.leftTouch) {
+            self.leftTouch = t;
+            CGFloat pad = 64.0;
+            CGFloat ox = fmax(safe.left + pad, fmin(w * 0.45 - 20, p.x));
+            CGFloat oy = fmax(safe.top + pad, fmin(h - safe.bottom - pad, p.y));
+            self.leftOrigin = CGPointMake(ox, oy);
+            self.leftStickBase.center = self.leftOrigin;
+            self.leftStickBase.alpha = self.hudOpacity;
+            [self updateLeftStickWithPoint:p];
+            continue;
+        }
+
+        // Open right half -> Full-area swipe camera or floating virtual right stick
+        if (!self.cameraTouch) {
+            self.cameraTouch = t;
+            self.camOrigin = p;
+            self.camLastPoint = p;
+            self.camDeltaX = 0;
+            self.camDeltaY = 0;
+            if (!self.swipeCameraMode) {
+                self.rightStickBase.hidden = NO;
+                self.rightStickBase.center = p;
+                [self updateRightVirtualStickWithPoint:p];
+            }
+        }
+    }
+
+    [self pushInputState];
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (self.editingLayout) {
+        if (self.editDragTouch && self.editDragButton && [touches containsObject:self.editDragTouch]) {
+            CGPoint p = [self.editDragTouch locationInView:self];
+            CGFloat w = self.bounds.size.width;
+            CGFloat h = self.bounds.size.height;
+            p.x = fmax(24, fmin(w - 24, p.x));
+            p.y = fmax(24, fmin(h - 24, p.y));
+            self.editDragButton.center = p;
+            self.customCenters[self.editDragButton.key] = @[ @(p.x / w), @(p.y / h) ];
+        }
+        return;
+    }
+
+    BOOL changed = NO;
+    for (UITouch *t in touches) {
+        CGPoint p = [t locationInView:self];
+        if (t == self.leftTouch) {
+            [self updateLeftStickWithPoint:p];
+            changed = YES;
+        }
+        if (t == self.cameraTouch) {
+            if (self.swipeCameraMode) {
+                self.camDeltaX += (p.x - self.camLastPoint.x);
+                self.camDeltaY += (p.y - self.camLastPoint.y);
+                self.camLastPoint = p;
+            } else {
+                [self updateRightVirtualStickWithPoint:p];
+                changed = YES;
+            }
+        }
+    }
+    if (changed) [self pushInputState];
+}
+
+- (void)endTouches:(NSSet<UITouch *> *)touches {
+    if (self.editingLayout) {
+        if (self.editDragTouch && [touches containsObject:self.editDragTouch]) {
+            self.editDragTouch = nil;
+            self.editDragButton = nil;
+        }
+        return;
+    }
+
+    for (UITouch *t in touches) {
+        for (PadButton *b in self.buttons) {
+            if (b.activeTouch == t) {
+                b.activeTouch = nil;
+                b.held = NO;
+            }
+        }
+        if (t == self.leftTouch) {
+            self.leftTouch = nil;
+            self.lx = 128;
+            self.ly = 128;
+            self.leftStickBase.center = self.leftRestCenter;
+            self.leftStickBase.alpha = self.hudOpacity * 0.55f;
+            self.leftStickKnob.center = CGPointMake(self.leftStickBase.bounds.size.width * 0.5,
+                                                    self.leftStickBase.bounds.size.height * 0.5);
+        }
+        if (t == self.cameraTouch) {
+            self.cameraTouch = nil;
+            self.camDeltaX = 0;
+            self.camDeltaY = 0;
+            self.camVelX = 0;
+            self.camVelY = 0;
+            self.rx = 128;
+            self.ry = 128;
+            self.rightStickBase.hidden = YES;
+        }
+    }
+    [self pushInputState];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self endTouches:touches];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    [self endTouches:touches];
+}
+
+@end
+
+// In-game translucent settings card for tuning touch controls on the fly.
+@interface ControlsMenuView : UIView
+@property(nonatomic, weak) TouchOverlayView *overlay;
+@property(nonatomic, strong) UISegmentedControl *camModeSeg;
+@property(nonatomic, strong) UISegmentedControl *aimModeSeg;
+@property(nonatomic, strong) UISlider *sensSlider;
+@property(nonatomic, strong) UILabel *sensValue;
+@property(nonatomic, strong) UISlider *opacitySlider;
+@property(nonatomic, strong) UILabel *opacityValue;
+@property(nonatomic, strong) UISlider *scaleSlider;
+@property(nonatomic, strong) UILabel *scaleValue;
+@property(nonatomic, strong) UISwitch *hapticsSwitch;
+@end
+
+@implementation ControlsMenuView
+
+- (instancetype)initWithOverlay:(TouchOverlayView *)overlay frame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.overlay = overlay;
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
+
+        UIView *card = [[UIView alloc] init];
+        card.translatesAutoresizingMaskIntoConstraints = NO;
+        card.backgroundColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.14 alpha:0.96];
+        card.layer.cornerRadius = 18;
+        card.layer.borderWidth = 1.0;
+        card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        [self addSubview:card];
+
+        UIScrollView *scroll = [[UIScrollView alloc] init];
+        scroll.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:scroll];
+
+        UIStackView *stack = [[UIStackView alloc] init];
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = 10;
+        [scroll addSubview:stack];
+
+        UILabel *title = [[UILabel alloc] init];
+        title.text = @"Touch Controls Settings";
+        title.textColor = [UIColor whiteColor];
+        title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+        title.textAlignment = NSTextAlignmentCenter;
+        [stack addArrangedSubview:title];
+
+        // Camera Mode
+        self.camModeSeg = [[UISegmentedControl alloc] initWithItems:@[ @"Swipe Look", @"Virtual Stick" ]];
+        self.camModeSeg.selectedSegmentIndex = overlay.swipeCameraMode ? 0 : 1;
+        [self.camModeSeg addTarget:self action:@selector(onSettingChanged) forControlEvents:UIControlEventValueChanged];
+        [stack addArrangedSubview:[self rowWithLabel:@"Camera" control:self.camModeSeg]];
+
+        // Aim L2 Mode
+        self.aimModeSeg = [[UISegmentedControl alloc] initWithItems:@[ @"Toggle Aim", @"Hold Aim" ]];
+        self.aimModeSeg.selectedSegmentIndex = overlay.aimToggleMode ? 0 : 1;
+        [self.aimModeSeg addTarget:self action:@selector(onSettingChanged) forControlEvents:UIControlEventValueChanged];
+        [stack addArrangedSubview:[self rowWithLabel:@"Aim (L2)" control:self.aimModeSeg]];
+
+        // Sensitivity
+        UILabel *sv = nil;
+        self.sensSlider = [self sliderMin:0.4f max:2.5f value:overlay.cameraSensitivity valueLabel:&sv format:@"%.2fx"];
+        self.sensValue = sv;
+        [stack addArrangedSubview:[self sliderRow:@"Sensitivity" slider:self.sensSlider valueLabel:sv]];
+
+        // Opacity
+        UILabel *ov = nil;
+        self.opacitySlider = [self sliderMin:0.2f max:1.0f value:overlay.hudOpacity valueLabel:&ov format:@"%.0f%%"];
+        self.opacityValue = ov;
+        [stack addArrangedSubview:[self sliderRow:@"HUD Opacity" slider:self.opacitySlider valueLabel:ov]];
+
+        // Button Scale
+        UILabel *scv = nil;
+        self.scaleSlider = [self sliderMin:0.8f max:1.3f value:overlay.buttonScale valueLabel:&scv format:@"%.0f%%"];
+        self.scaleValue = scv;
+        [stack addArrangedSubview:[self sliderRow:@"Button Size" slider:self.scaleSlider valueLabel:scv]];
+
+        // Haptics
+        self.hapticsSwitch = [[UISwitch alloc] init];
+        self.hapticsSwitch.on = overlay.hapticsEnabled;
+        [self.hapticsSwitch addTarget:self action:@selector(onSettingChanged) forControlEvents:UIControlEventValueChanged];
+        [stack addArrangedSubview:[self rowWithLabel:@"Touch Haptics" control:self.hapticsSwitch]];
+
+        // Action Buttons Row 1: Edit Layout & Reset Layout
+        UIStackView *layoutRow = [[UIStackView alloc] init];
+        layoutRow.axis = UILayoutConstraintAxisHorizontal;
+        layoutRow.distribution = UIStackViewDistributionFillEqually;
+        layoutRow.spacing = 8;
+        [layoutRow addArrangedSubview:[self actionButton:@"Move Buttons"
+                                                   color:[UIColor colorWithRed:0.20 green:0.55 blue:0.95 alpha:1.0]
+                                                  action:@selector(onEditLayout)]];
+        [layoutRow addArrangedSubview:[self actionButton:@"Reset Layout"
+                                                   color:[UIColor colorWithWhite:0.28 alpha:1.0]
+                                                  action:@selector(onResetLayout)]];
+        [stack addArrangedSubview:layoutRow];
+
+        // Action Buttons Row 2: TLOU Port Settings & Close
+        UIStackView *bottomRow = [[UIStackView alloc] init];
+        bottomRow.axis = UILayoutConstraintAxisHorizontal;
+        bottomRow.distribution = UIStackViewDistributionFillEqually;
+        bottomRow.spacing = 8;
+        [bottomRow addArrangedSubview:[self actionButton:@"Port Menu (FPS)"
+                                                   color:[UIColor colorWithRed:0.32 green:0.30 blue:0.45 alpha:1.0]
+                                                  action:@selector(onPortMenu)]];
+        [bottomRow addArrangedSubview:[self actionButton:@"Close"
+                                                   color:[UIColor colorWithRed:0.22 green:0.68 blue:0.44 alpha:1.0]
+                                                  action:@selector(onClose)]];
+        [stack addArrangedSubview:bottomRow];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [card.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [card.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [card.widthAnchor constraintEqualToConstant:430],
+            [card.heightAnchor constraintLessThanOrEqualToAnchor:self.heightAnchor multiplier:0.90],
+            [card.heightAnchor constraintGreaterThanOrEqualToConstant:310],
+
+            [scroll.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+            [scroll.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+            [scroll.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+            [scroll.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+
+            [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+            [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+            [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+            [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+            [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        ]];
+
+        [self updateLabels];
+    }
+    return self;
+}
+
+- (UIView *)rowWithLabel:(NSString *)text control:(UIView *)ctrl {
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.text = text;
+    lbl.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    lbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    [lbl setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [row addArrangedSubview:lbl];
+    [row addArrangedSubview:ctrl];
+    return row;
+}
+
+- (UISlider *)sliderMin:(float)minV max:(float)maxV value:(float)val valueLabel:(UILabel *__strong *)outLbl format:(NSString *)fmt {
+    (void)fmt;
+    UISlider *sl = [[UISlider alloc] init];
+    sl.minimumValue = minV;
+    sl.maximumValue = maxV;
+    sl.value = val;
+    [sl addTarget:self action:@selector(onSettingChanged) forControlEvents:UIControlEventValueChanged];
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    lbl.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+    lbl.textAlignment = NSTextAlignmentRight;
+    [lbl.widthAnchor constraintEqualToConstant:48].active = YES;
+    if (outLbl) *outLbl = lbl;
+    return sl;
+}
+
+- (UIView *)sliderRow:(NSString *)text slider:(UISlider *)sl valueLabel:(UILabel *)valLbl {
+    UIStackView *row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8;
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.text = text;
+    lbl.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    lbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    [lbl.widthAnchor constraintEqualToConstant:96].active = YES;
+    [row addArrangedSubview:lbl];
+    [row addArrangedSubview:sl];
+    [row addArrangedSubview:valLbl];
+    return row;
+}
+
+- (UIButton *)actionButton:(NSString *)title color:(UIColor *)color action:(SEL)sel {
+    UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
+    cfg.title = title;
+    cfg.baseBackgroundColor = color;
+    cfg.baseForegroundColor = [UIColor whiteColor];
+    cfg.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(8, 10, 8, 10);
+    UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    [btn addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)updateLabels {
+    self.sensValue.text = [NSString stringWithFormat:@"%.2fx", self.sensSlider.value];
+    self.opacityValue.text = [NSString stringWithFormat:@"%.0f%%", self.opacitySlider.value * 100.0f];
+    self.scaleValue.text = [NSString stringWithFormat:@"%.0f%%", self.scaleSlider.value * 100.0f];
+}
+
+- (void)onSettingChanged {
+    [self updateLabels];
+    TouchOverlayView *ov = self.overlay;
+    if (!ov) return;
+    ov.swipeCameraMode = (self.camModeSeg.selectedSegmentIndex == 0);
+    ov.aimToggleMode = (self.aimModeSeg.selectedSegmentIndex == 0);
+    ov.cameraSensitivity = self.sensSlider.value;
+    ov.hudOpacity = self.opacitySlider.value;
+    ov.buttonScale = self.scaleSlider.value;
+    ov.hapticsEnabled = self.hapticsSwitch.on;
+    [ov applyPreferences];
+    [ov savePreferences];
+}
+
+- (void)onEditLayout {
+    [self.overlay setEditingLayout:YES];
+    [self removeFromSuperview];
+}
+
+- (void)onResetLayout {
+    [self.overlay resetCustomLayout];
+}
+
+- (void)onPortMenu {
+    TouchOverlayView *ov = self.overlay;
+    [self removeFromSuperview];
+    [ov pulsePortSettingsCombo];
+}
+
+- (void)onClose {
+    [self removeFromSuperview];
+}
 
 @end
 
@@ -309,7 +1087,7 @@ static void *game_bootstrap_thread(void *arg) {
     return nullptr;
 }
 
-@interface GameViewController : UIViewController
+@interface GameViewController : UIViewController <TouchOverlayDelegate>
 @property(nonatomic, strong) MetalCanvasView *canvas;
 @property(nonatomic, strong) TouchOverlayView *overlay;
 @property(nonatomic, strong) UIView *setupPanel;
@@ -337,6 +1115,7 @@ static void *game_bootstrap_thread(void *arg) {
 
     self.overlay = [[TouchOverlayView alloc] initWithFrame:self.view.bounds];
     self.overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.overlay.delegate = self;
     [self.view addSubview:self.overlay];
     g_touch_overlay = self.overlay;
 
@@ -360,7 +1139,13 @@ static void *game_bootstrap_thread(void *arg) {
 
 - (void)onDisplayLink:(CADisplayLink *)link {
     (void)link;
+    [self.overlay tickFrame];
     ios_vsync_signal();
+}
+
+- (void)touchOverlayDidRequestMenu:(TouchOverlayView *)overlay {
+    ControlsMenuView *menu = [[ControlsMenuView alloc] initWithOverlay:overlay frame:self.view.bounds];
+    [self.view addSubview:menu];
 }
 
 - (BOOL)hasGameFiles {
