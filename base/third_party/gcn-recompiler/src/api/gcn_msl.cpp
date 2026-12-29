@@ -282,19 +282,35 @@ static void KeepBallotsInPlace(std::string& msl, bool fragment) {
     if (fn == std::string::npos) {
         return;
     }
-    const std::string vote = "simd_vote vote = simd_ballot(value);";
-    const size_t at = msl.find(vote, fn);
     const size_t end = msl.find("\n}\n", fn);
-    if (at == std::string::npos || end == std::string::npos || at > end) {
+    if (end == std::string::npos) {
         throw spirv_cross::CompilerError("unexpected spvSubgroupBallot helper");
     }
-    msl.replace(at, vote.size(),
-                fragment ? "bool spvHelper = simd_is_helper_thread();\n"
-                           "    simd_vote vote = simd_vote(\n"
-                           "        (simd_vote::vote_t)simd_ballot(value && !spvHelper) |\n"
-                           "        (simd_vote::vote_t)simd_ballot(value && spvHelper));"
-                         : "volatile bool spvBallotValue = value;\n"
-                           "    simd_vote vote = simd_ballot(spvBallotValue);");
+    const std::string vote = "simd_vote vote = simd_ballot(value);";
+    const size_t at = msl.find(vote, fn);
+    if (at != std::string::npos && at < end) {
+        msl.replace(at, vote.size(),
+                    fragment ? "bool spvHelper = simd_is_helper_thread();\n"
+                               "    simd_vote vote = simd_vote(\n"
+                               "        (simd_vote::vote_t)simd_ballot(value && !spvHelper) |\n"
+                               "        (simd_vote::vote_t)simd_ballot(value && spvHelper));"
+                             : "volatile bool spvBallotValue = value;\n"
+                               "    simd_vote vote = simd_ballot(spvBallotValue);");
+        return;
+    }
+    const std::string ios_vote = "return uint4((simd_vote::vote_t)simd_ballot(value), 0, 0, 0);";
+    const size_t ios_at = msl.find(ios_vote, fn);
+    if (ios_at != std::string::npos && ios_at < end) {
+        msl.replace(ios_at, ios_vote.size(),
+                    fragment ? "bool spvHelper = simd_is_helper_thread();\n"
+                               "    return uint4(\n"
+                               "        (simd_vote::vote_t)simd_ballot(value && !spvHelper) |\n"
+                               "        (simd_vote::vote_t)simd_ballot(value && spvHelper), 0, 0, 0);"
+                             : "volatile bool spvBallotValue = value;\n"
+                               "    return uint4((simd_vote::vote_t)simd_ballot(spvBallotValue), 0, 0, 0);");
+        return;
+    }
+    throw spirv_cross::CompilerError("unexpected spvSubgroupBallot helper");
 }
 
 static bool MakeTessEvalPull(const std::string& patch_msl, std::string& out, std::string& err) {

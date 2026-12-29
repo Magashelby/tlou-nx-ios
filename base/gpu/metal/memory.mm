@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unordered_map>
 
+#include "../../runtime/long_frame.h"
 #include "../pm4/pending.h"
 
 id<MTLDevice> device;
@@ -42,20 +43,41 @@ id<MTLFence> fence;
 std::vector<Label> labels;
 std::vector<id<MTLBuffer>> arenas, spare;
 id<MTLBuffer> arena;
-u64 arena_used = ARENA, mappings_seen;
+u64 arena_used = ARENA, mappings_seen, batch_began;
 id<MTLBuffer> samples;
 u32 sample_place;
 bool sampling;
 std::unordered_map<u64, Chunk> chunks, bda_chunks;
+std::vector<__unsafe_unretained id<MTLResource>> bda_resources;
+id bda_residency;
+id<MTLCommandEncoder> guest_mem_encoder;
+bool guest_mem_written;
 id<MTLBuffer> pages;
 std::mutex guard;
 std::condition_variable finished;
 std::atomic<u64> completed, busy;
 Pending pending;
 
+void clear_guest_mappings(u64 version) {
+    chunks.clear();
+    bda_chunks.clear();
+    bda_resources.clear();
+    pages = nil;
+    guest_mem_encoder = nil;
+    guest_mem_written = false;
+    mappings_seen = version;
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        if (bda_residency) {
+            [queue removeResidencySet:(id<MTLResidencySet>)bda_residency];
+            bda_residency = nil;
+        }
+    }
+}
+
 void begin(void) {
     if (commands) return;
     commands = [queue commandBuffer];
+    batch_began = host_now();
 }
 
 void completed_batch(id<MTLCommandBuffer> buffer, u64 number, const std::vector<Label> &list, const std::vector<id<MTLBuffer>> &used) {
@@ -111,6 +133,8 @@ void encoder_end(void) {
     drawing = nil;
     computing = nil;
     copying = nil;
+    guest_mem_encoder = nil;
+    guest_mem_written = false;
 }
 
 void present_drawable(id drawable) {
@@ -141,8 +165,10 @@ void render_submit(void) {
 }
 
 static void wait_batch(u64 number) {
+    u64 began = host_now();
     std::unique_lock<std::mutex> hold(guard);
     finished.wait(hold, [number] { return completed.load() >= number; });
+    beside(BESIDE_GPU_WAIT, host_now() - began);
 }
 
 u64 batch_done(void) { return completed.load(); }
@@ -152,7 +178,11 @@ void batch_wait(u64 number) {
 }
 
 void render_job(void) {}
-void render_pace(void) { render_submit(); }
+void render_pace(void) {
+    static const u64 ahead = option(SET_BATCHES_AHEAD);
+    if (!commands || host_now() - batch_began <= option(SET_BATCH_MS) * 1000000) return;
+    if (!ahead || batch_number - 1 - batch_done() < ahead) render_submit();
+}
 void screen_refreshed(void) {}
 bool render_makes_frames(void) { return false; }
 void render_cut(void) {}
@@ -213,12 +243,7 @@ Span upload(const void *data, u64 size) {
 }
 
 Span guest_span(u64 at) {
-    if (u64 version = guest_mappings_version(); version != mappings_seen) {
-        chunks.clear();
-        bda_chunks.clear();
-        pages = nil;
-        mappings_seen = version;
-    }
+    if (u64 version = guest_mappings_version(); version != mappings_seen) clear_guest_mappings(version);
     Chunk &chunk = chunks[at / CHUNK];
     if (!chunk.buffer) {
         u64 start, end, low = at / CHUNK * CHUNK;
@@ -247,12 +272,7 @@ bool guest_read(void *context, u64 at, void *out, u64 size) {
 }
 
 Span guest_pages(void) {
-    if (u64 version = guest_mappings_version(); version != mappings_seen) {
-        chunks.clear();
-        bda_chunks.clear();
-        pages = nil;
-        mappings_seen = version;
-    }
+    if (u64 version = guest_mappings_version(); version != mappings_seen) clear_guest_mappings(version);
     if (!pages) {
         pages = [device newBufferWithLength:GCN_GUEST_PAGES * 8 options:MTLResourceStorageModeShared];
         memset(pages.contents, 0, GCN_GUEST_PAGES * 8);
@@ -273,21 +293,43 @@ Span guest_pages(void) {
                                                      deallocator:nil];
             if (!buf) stop("Metal refused BDA page %#llx-%#llx", cstart, cend);
             bda_chunks[page] = {buf, cstart, cend};
+            bda_resources.push_back(buf);
             ((u64 *)pages.contents)[page] = buf.gpuAddress;
             total_bytes += cend - cstart;
         }
-        say("Metal BDA: %zu pages, %llu MB (non-overlapping)", bda_chunks.size(), total_bytes >> 20);
+        if (@available(iOS 18.0, macOS 15.0, *)) {
+            if (!bda_resources.empty()) {
+                MTLResidencySetDescriptor *desc = [MTLResidencySetDescriptor new];
+                desc.label = @"Guest BDA Memory";
+                desc.initialCapacity = bda_resources.size();
+                NSError *err = nil;
+                id<MTLResidencySet> set = [device newResidencySetWithDescriptor:desc error:&err];
+                if (set && !err) {
+                    for (auto &[page, chunk] : bda_chunks) [set addAllocation:chunk.buffer];
+                    [set commit];
+                    [queue addResidencySet:set];
+                    bda_residency = set;
+                } else if (err) {
+                    say("Metal residency set failed, falling back to per-encoder: %s", err.localizedDescription.UTF8String);
+                }
+            }
+        }
+        say("Metal BDA: %zu pages, %llu MB (non-overlapping, %s)", bda_chunks.size(), total_bytes >> 20, bda_residency ? "residency set" : "per-encoder");
     }
     return {pages, 0, GCN_GUEST_PAGES * 8};
 }
 
 void use_guest_memory(id<MTLCommandEncoder> encoder, bool write) {
     guest_pages();
+    if (bda_residency || bda_resources.empty()) return;
+    if (encoder == guest_mem_encoder && (!write || guest_mem_written)) return;
+    guest_mem_encoder = encoder;
+    guest_mem_written = guest_mem_written || write;
     MTLResourceUsage usage = write ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead;
-    for (auto &[page, chunk] : bda_chunks) {
-        if ([encoder conformsToProtocol:@protocol(MTLComputeCommandEncoder)]) [(id<MTLComputeCommandEncoder>)encoder useResource:chunk.buffer usage:usage];
-        else [(id<MTLRenderCommandEncoder>)encoder useResource:chunk.buffer usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
-    }
+    if ([encoder conformsToProtocol:@protocol(MTLComputeCommandEncoder)])
+        [(id<MTLComputeCommandEncoder>)encoder useResources:bda_resources.data() count:bda_resources.size() usage:usage];
+    else
+        [(id<MTLRenderCommandEncoder>)encoder useResources:bda_resources.data() count:bda_resources.size() usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
 }
 
 void guest_written(u64 at, u64 size) {

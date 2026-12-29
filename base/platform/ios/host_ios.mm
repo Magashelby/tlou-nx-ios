@@ -355,7 +355,6 @@ static void *thread_main(void *argument) {
 }
 
 bool host_thread_start(void (*run)(void *), void *argument, size_t stack, const char *name, uint32_t priority, uint64_t cores) {
-    (void)priority;
     (void)cores;
     HostThread *thread = (HostThread *)calloc(1, sizeof *thread);
     if (!thread) return false;
@@ -364,6 +363,19 @@ bool host_thread_start(void (*run)(void *), void *argument, size_t stack, const 
     strlcpy(thread->name, name, sizeof thread->name);
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
+    qos_class_t qos = QOS_CLASS_USER_INTERACTIVE;
+    int rel = -4;
+    if (priority <= 300) {
+        qos = QOS_CLASS_USER_INTERACTIVE;
+        rel = 0;
+    } else if (priority <= HOST_PRIORITY_NORMAL) {
+        bool background_io = name && (strstr(name, "DCLoader") || strstr(name, "SceFios") ||
+                                      strstr(name, "SaveWorker") || strstr(name, "PlayGo") ||
+                                      strstr(name, "Write CFG") || strstr(name, "NpTrophy"));
+        qos = background_io ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE;
+        rel = -2;
+    }
+    pthread_attr_set_qos_class_np(&attributes, qos, rel);
     size_t min_stack = 512u << 10;
     pthread_attr_setstacksize(&attributes, stack < min_stack ? min_stack : stack);
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);

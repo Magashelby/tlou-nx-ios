@@ -11,8 +11,11 @@ SAFE_JOBS="$(( MEM_GB / 2 ))"
 [ "$SAFE_JOBS" -le "$NCPU" ] || SAFE_JOBS="$NCPU"
 JOBS="${JOBS:-$SAFE_JOBS}"
 
-if [ ! -f "$ROOT/out/shader-ios/libgcn_recompiler.a" ] || [ ! -f "$ROOT/out/spirv-cross-ios/libspirv-cross-msl.a" ]; then
+if [ ! -d "$ROOT/out/spirv-cross-src" ] || [ ! -f "$ROOT/out/spirv-cross-ios/libspirv-cross-msl.a" ] || [ ! -f "$ROOT/out/shader-ios/build.ninja" ]; then
   JOBS="$NCPU" bash "$ROOT/tools/ios/build_deps.sh"
+else
+  echo "==> Incrementally updating gcn_recompiler for iOS..."
+  ninja -C "$ROOT/out/shader-ios" -j "$NCPU" gcn_recompiler || JOBS="$NCPU" bash "$ROOT/tools/ios/build_deps.sh"
 fi
 
 echo "==> Configuring Ninja for iOS..."

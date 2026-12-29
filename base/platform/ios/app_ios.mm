@@ -1107,7 +1107,7 @@ static void *game_bootstrap_thread(void *arg) {
     CAMetalLayer *layer = (CAMetalLayer *)self.canvas.layer;
     layer.device = MTLCreateSystemDefaultDevice();
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    layer.framebufferOnly = NO;
+    layer.framebufferOnly = YES;
     CGFloat initialScale = self.traitCollection.displayScale > 0 ? self.traitCollection.displayScale : 3.0;
     layer.contentsScale = initialScale;
     [self.view addSubview:self.canvas];
@@ -1232,6 +1232,7 @@ static void *game_bootstrap_thread(void *arg) {
     pthread_t th;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, -2);
     pthread_attr_setstacksize(&attr, 4u << 20);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_create(&th, &attr, game_bootstrap_thread, nullptr);
