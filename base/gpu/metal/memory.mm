@@ -46,7 +46,7 @@ u64 arena_used = ARENA, mappings_seen;
 id<MTLBuffer> samples;
 u32 sample_place;
 bool sampling;
-std::unordered_map<u64, Chunk> chunks;
+std::unordered_map<u64, Chunk> chunks, bda_chunks;
 id<MTLBuffer> pages;
 std::mutex guard;
 std::condition_variable finished;
@@ -215,6 +215,7 @@ Span upload(const void *data, u64 size) {
 Span guest_span(u64 at) {
     if (u64 version = guest_mappings_version(); version != mappings_seen) {
         chunks.clear();
+        bda_chunks.clear();
         pages = nil;
         mappings_seen = version;
     }
@@ -246,14 +247,36 @@ bool guest_read(void *context, u64 at, void *out, u64 size) {
 }
 
 Span guest_pages(void) {
+    if (u64 version = guest_mappings_version(); version != mappings_seen) {
+        chunks.clear();
+        bda_chunks.clear();
+        pages = nil;
+        mappings_seen = version;
+    }
     if (!pages) {
         pages = [device newBufferWithLength:GCN_GUEST_PAGES * 8 options:MTLResourceStorageModeShared];
+        memset(pages.contents, 0, GCN_GUEST_PAGES * 8);
+        u64 total_bytes = 0;
         for (u64 page = 0; page < GCN_GUEST_PAGES; ++page) {
             u64 start, end, at = page << GCN_GUEST_PAGE_SHIFT;
+#if HOST_IOS
+            if (!guest_mapping_gpu(at, &start, &end)) continue;
+#else
             if (!guest_mapping(at, &start, &end)) continue;
-            Span span = guest_span(at);
-            ((u64 *)pages.contents)[page] = span.buffer.gpuAddress + span.offset;
+#endif
+            u64 cstart = start > at ? start : at;
+            u64 cend = end < at + CHUNK ? end : at + CHUNK;
+            if (cend <= cstart) continue;
+            id<MTLBuffer> buf = [device newBufferWithBytesNoCopy:(void *)cstart
+                                                          length:cend - cstart
+                                                         options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked
+                                                     deallocator:nil];
+            if (!buf) stop("Metal refused BDA page %#llx-%#llx", cstart, cend);
+            bda_chunks[page] = {buf, cstart, cend};
+            ((u64 *)pages.contents)[page] = buf.gpuAddress;
+            total_bytes += cend - cstart;
         }
+        say("Metal BDA: %zu pages, %llu MB (non-overlapping)", bda_chunks.size(), total_bytes >> 20);
     }
     return {pages, 0, GCN_GUEST_PAGES * 8};
 }
@@ -261,7 +284,7 @@ Span guest_pages(void) {
 void use_guest_memory(id<MTLCommandEncoder> encoder, bool write) {
     guest_pages();
     MTLResourceUsage usage = write ? MTLResourceUsageRead | MTLResourceUsageWrite : MTLResourceUsageRead;
-    for (auto &[at, chunk] : chunks) {
+    for (auto &[page, chunk] : bda_chunks) {
         if ([encoder conformsToProtocol:@protocol(MTLComputeCommandEncoder)]) [(id<MTLComputeCommandEncoder>)encoder useResource:chunk.buffer usage:usage];
         else [(id<MTLRenderCommandEncoder>)encoder useResource:chunk.buffer usage:usage stages:MTLRenderStageVertex | MTLRenderStageFragment];
     }

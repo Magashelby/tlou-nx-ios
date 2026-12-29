@@ -111,6 +111,7 @@ typedef struct {
 } GuestMapping;
 
 bool guest_mapping(u64 at, u64 *start, u64 *end);
+bool guest_mapping_gpu(u64 at, u64 *start, u64 *end);
 bool guest_mapping_known(GuestMapping *last, u64 at, u64 *start, u64 *end);
 u64 guest_mappings_version(void);
 u64 skip_level_from(void);

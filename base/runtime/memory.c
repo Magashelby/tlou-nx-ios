@@ -30,8 +30,8 @@ static u32 guard;
 static u64 next_free, version, flexible_touched;
 static volatile struct {
     u64 start, end;
-} whole[WHOLE];
-static volatile u32 whole_count;
+} whole[WHOLE], gpu_whole[WHOLE];
+static volatile u32 whole_count, gpu_whole_count;
 static u32 published;
 
 static u64 round_up(u64 value, u64 step) { return (value + step - 1) & ~(step - 1); }
@@ -99,19 +99,29 @@ void memory_print(void) {
 }
 
 static void publish(void) {
-    u32 count = 0;
+    u32 count = 0, gcount = 0;
     __atomic_store_n(&published, published + 1, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
     for (u32 k = 0; k < mapped.count; ++k) {
         if (count && whole[count - 1].end == mapped.items[k].start) {
             whole[count - 1].end = mapped.items[k].end;
-            continue;
+        } else {
+            if (count == WHOLE) stop("too many separate memory ranges");
+            whole[count].start = mapped.items[k].start;
+            whole[count++].end = mapped.items[k].end;
         }
-        if (count == WHOLE) stop("too many separate memory ranges");
-        whole[count].start = mapped.items[k].start;
-        whole[count++].end = mapped.items[k].end;
+        if (mapped.items[k].protection & 0x30) {
+            if (gcount && gpu_whole[gcount - 1].end == mapped.items[k].start) {
+                gpu_whole[gcount - 1].end = mapped.items[k].end;
+            } else {
+                if (gcount == WHOLE) stop("too many separate GPU memory ranges");
+                gpu_whole[gcount].start = mapped.items[k].start;
+                gpu_whole[gcount++].end = mapped.items[k].end;
+            }
+        }
     }
     whole_count = count;
+    gpu_whole_count = gcount;
     __atomic_store_n(&published, published + 1, __ATOMIC_RELEASE);
 }
 
@@ -132,6 +142,29 @@ static bool mapping_look(u64 at, u64 *start, u64 *end, u32 *state) {
 bool guest_mapping(u64 at, u64 *start, u64 *end) {
     u32 state;
     return mapping_look(at, start, end, &state);
+}
+
+bool guest_mapping_gpu(u64 at, u64 *start, u64 *end) {
+    for (;;) {
+        u32 seen = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
+        u32 n = gpu_whole_count;
+        bool found = false;
+        if (n) {
+            for (u32 k = 0; k < n && !found; ++k) {
+                *start = gpu_whole[k].start;
+                *end = gpu_whole[k].end;
+                found = at >= *start && at < *end;
+            }
+        } else {
+            for (u32 k = 0; k < whole_count && !found; ++k) {
+                *start = whole[k].start;
+                *end = whole[k].end;
+                found = at >= *start && at < *end;
+            }
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (!(seen & 1) && seen == __atomic_load_n(&published, __ATOMIC_RELAXED)) return found;
+    }
 }
 
 bool guest_mapping_known(GuestMapping *last, u64 at, u64 *start, u64 *end) {
