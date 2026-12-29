@@ -330,7 +330,8 @@ static void *game_bootstrap_thread(void *arg) {
     layer.device = MTLCreateSystemDefaultDevice();
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     layer.framebufferOnly = NO;
-    layer.contentsScale = UIScreen.mainScreen.nativeScale;
+    CGFloat initialScale = self.traitCollection.displayScale > 0 ? self.traitCollection.displayScale : 3.0;
+    layer.contentsScale = initialScale;
     [self.view addSubview:self.canvas];
     ios_set_metal_layer((__bridge void *)layer);
 
@@ -349,7 +350,9 @@ static void *game_bootstrap_thread(void *arg) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CAMetalLayer *layer = (CAMetalLayer *)self.canvas.layer;
-    CGFloat scale = UIScreen.mainScreen.nativeScale;
+    CGFloat scale = self.view.window.screen.nativeScale;
+    if (scale <= 0) scale = self.traitCollection.displayScale;
+    if (scale <= 0) scale = 3.0;
     layer.contentsScale = scale;
     layer.drawableSize = CGSizeMake(round(self.canvas.bounds.size.width * scale),
                                     round(self.canvas.bounds.size.height * scale));
@@ -457,35 +460,63 @@ static void *game_bootstrap_thread(void *arg) {
 
 @end
 
-@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@interface TLOUSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @end
 
-@implementation AppDelegate
+@implementation TLOUSceneDelegate
+
+- (void)scene:(UIScene *)scene
+    willConnectToSession:(UISceneSession *)session
+                 options:(UISceneConnectionOptions *)connectionOptions {
+    (void)session;
+    (void)connectionOptions;
+    if (![scene isKindOfClass:[UIWindowScene class]]) return;
+    UIWindowScene *windowScene = (UIWindowScene *)scene;
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
+    self.window.rootViewController = [[GameViewController alloc] init];
+    [self.window makeKeyAndVisible];
+}
+
+- (void)sceneWillResignActive:(UIScene *)scene {
+    (void)scene;
+    ios_set_focused(false);
+}
+
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    (void)scene;
+    ios_set_focused(true);
+}
+
+@end
+
+@interface TLOUAppDelegate : UIResponder <UIApplicationDelegate>
+@end
+
+@implementation TLOUAppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)launchOptions;
     application.idleTimerDisabled = YES;
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.window.rootViewController = [[GameViewController alloc] init];
-    [self.window makeKeyAndVisible];
     return YES;
 }
 
-- (void)applicationWillResignActive:(UIApplication *)application {
+- (UISceneConfiguration *)application:(UIApplication *)application
+    configurationForConnectingSceneSession:(UISceneSession *)connectingSceneSession
+                                   options:(UISceneConnectionOptions *)options {
     (void)application;
-    ios_set_focused(false);
-}
-
-- (void)applicationDidBecomeActive:(UIApplication *)application {
-    (void)application;
-    ios_set_focused(true);
+    (void)options;
+    UISceneConfiguration *cfg = [[UISceneConfiguration alloc] initWithName:@"Default Configuration"
+                                                              sessionRole:connectingSceneSession.role];
+    cfg.delegateClass = [TLOUSceneDelegate class];
+    return cfg;
 }
 
 @end
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class]));
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([TLOUAppDelegate class]));
     }
 }
