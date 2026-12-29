@@ -49,7 +49,6 @@ u32 sample_place;
 bool sampling;
 std::unordered_map<u64, Chunk> chunks, bda_chunks;
 std::vector<__unsafe_unretained id<MTLResource>> bda_resources;
-id bda_residency;
 id<MTLCommandEncoder> guest_mem_encoder;
 bool guest_mem_written;
 id<MTLBuffer> pages;
@@ -66,12 +65,6 @@ void clear_guest_mappings(u64 version) {
     guest_mem_encoder = nil;
     guest_mem_written = false;
     mappings_seen = version;
-    if (@available(iOS 18.0, macOS 15.0, *)) {
-        if (bda_residency) {
-            [queue removeResidencySet:(id<MTLResidencySet>)bda_residency];
-            bda_residency = nil;
-        }
-    }
 }
 
 void begin(void) {
@@ -180,7 +173,9 @@ void batch_wait(u64 number) {
 void render_job(void) {}
 void render_pace(void) {
     static const u64 ahead = option(SET_BATCHES_AHEAD);
-    if (!commands || host_now() - batch_began <= option(SET_BATCH_MS) * 1000000) return;
+    if (!commands) return;
+    if (arenas.size() >= 2) return render_submit();
+    if (host_now() - batch_began <= option(SET_BATCH_MS) * 1000000) return;
     if (!ahead || batch_number - 1 - batch_done() < ahead) render_submit();
 }
 void screen_refreshed(void) {}
@@ -242,13 +237,18 @@ Span upload(const void *data, u64 size) {
     return span;
 }
 
-Span guest_span(u64 at) {
-    if (u64 version = guest_mappings_version(); version != mappings_seen) clear_guest_mappings(version);
-    Chunk &chunk = chunks[at / CHUNK];
+Span guest_span(u64 at, u64 size) {
+    guest_pages();
+    u64 page = at / CHUNK;
+    if (auto it = bda_chunks.find(page); it != bda_chunks.end() && at >= it->second.start && at < it->second.end) {
+        bool fits = size <= 1 || (size <= CHUNK ? at + size <= it->second.end : it->second.end - at >= (16ull << 20));
+        if (fits) return {it->second.buffer, at - it->second.start, it->second.end - at};
+    }
+    Chunk &chunk = chunks[page];
     if (!chunk.buffer) {
-        u64 start, end, low = at / CHUNK * CHUNK;
+        u64 start, end, low = page * CHUNK;
         if (!guest_mapping(at, &start, &end)) {
-            chunks.erase(at / CHUNK);
+            chunks.erase(page);
             return {};
         }
         chunk.start = start > low ? start : low;
@@ -297,31 +297,14 @@ Span guest_pages(void) {
             ((u64 *)pages.contents)[page] = buf.gpuAddress;
             total_bytes += cend - cstart;
         }
-        if (@available(iOS 18.0, macOS 15.0, *)) {
-            if (!bda_resources.empty()) {
-                MTLResidencySetDescriptor *desc = [MTLResidencySetDescriptor new];
-                desc.label = @"Guest BDA Memory";
-                desc.initialCapacity = bda_resources.size();
-                NSError *err = nil;
-                id<MTLResidencySet> set = [device newResidencySetWithDescriptor:desc error:&err];
-                if (set && !err) {
-                    for (auto &[page, chunk] : bda_chunks) [set addAllocation:chunk.buffer];
-                    [set commit];
-                    [queue addResidencySet:set];
-                    bda_residency = set;
-                } else if (err) {
-                    say("Metal residency set failed, falling back to per-encoder: %s", err.localizedDescription.UTF8String);
-                }
-            }
-        }
-        say("Metal BDA: %zu pages, %llu MB (non-overlapping, %s)", bda_chunks.size(), total_bytes >> 20, bda_residency ? "residency set" : "per-encoder");
+        say("Metal BDA: %zu pages, %llu MB (non-overlapping, unified per-encoder)", bda_chunks.size(), total_bytes >> 20);
     }
     return {pages, 0, GCN_GUEST_PAGES * 8};
 }
 
 void use_guest_memory(id<MTLCommandEncoder> encoder, bool write) {
     guest_pages();
-    if (bda_residency || bda_resources.empty()) return;
+    if (bda_resources.empty()) return;
     if (encoder == guest_mem_encoder && (!write || guest_mem_written)) return;
     guest_mem_encoder = encoder;
     guest_mem_written = guest_mem_written || write;
@@ -388,7 +371,7 @@ void render_write(u64 at, const u32 *values, u32 count, bool same) {
     @autoreleasepool {
         late_wrote(at, (u64)count * 4);
         if (same) values += count - 1, count = 1;
-        Span to = guest_span(at), from = upload(values, count * 4);
+        Span to = guest_span(at, (u64)count * 4), from = upload(values, count * 4);
         if (!to.buffer) return;
         [blit_encoder() copyFromBuffer:from.buffer sourceOffset:from.offset toBuffer:to.buffer destinationOffset:to.offset size:count * 4];
         guest_written(at, count * 4);
@@ -400,7 +383,7 @@ void render_copy(u64 to, u64 from, u64 size) {
         late_read(from, size);
         late_wrote(to, size);
         while (size) {
-            Span a = guest_span(to), b = guest_span(from);
+            Span a = guest_span(to, 1), b = guest_span(from, 1);
             if (!a.buffer || !b.buffer) return;
             u64 piece = size < a.room ? size : a.room;
             piece = piece < b.room ? piece : b.room;
@@ -419,7 +402,7 @@ void render_fill(u64 to, u32 value, u64 size) {
         late_wrote(to, size);
         bool bytes = value == (value & 0xFF) * 0x01010101u;
         while (size) {
-            Span a = guest_span(to);
+            Span a = guest_span(to, 1);
             if (!a.buffer) return;
             u64 piece = size < a.room ? size : a.room;
             if (bytes) {

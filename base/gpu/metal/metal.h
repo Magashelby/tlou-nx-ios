@@ -96,7 +96,7 @@ void present_drawable(id drawable);
 void screen_present_ios(id<MTLTexture> picture, bool reversed);
 #endif
 
-Span guest_span(u64 at);
+Span guest_span(u64 at, u64 size = 0);
 Span upload_room(u64 size, u8 **data);
 Span upload(const void *data, u64 size);
 void use_guest_memory(id<MTLCommandEncoder> encoder, bool write);

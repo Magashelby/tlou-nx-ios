@@ -67,7 +67,7 @@ void buffers_bind(const GpuState *state, Stage &stage, id<MTLCommandEncoder> whe
                 if (binding.buffer_slot < GCN_MAX_BUFFERS) push.buf_sizes[binding.buffer_slot] = about.size_bytes;
                 break;
             }
-            Span found = about.size_bytes ? guest_span(about.base_address) : Span{};
+            Span found = about.size_bytes ? guest_span(about.base_address, about.size_bytes) : Span{};
             if (!found.buffer) break;
             span = found;
             u32 size = about.size_bytes < found.room ? about.size_bytes : (u32)found.room;
@@ -292,7 +292,7 @@ bool dispatch_send(const GpuState *state, Stage &stage, Bound &bound, const u32 
     if (groups) {
         [to dispatchThreadgroups:MTLSizeMake(counts[0], counts[1], counts[2]) threadsPerThreadgroup:local];
     } else {
-        Span span = guest_span(arguments);
+        Span span = guest_span(arguments, 12);
         if (!span.buffer) return false;
         [to dispatchThreadgroupsWithIndirectBuffer:span.buffer indirectBufferOffset:span.offset threadsPerThreadgroup:local];
     }
@@ -319,8 +319,9 @@ void noise(const Stage &stage) {
         gcn_buffer_desc about;
         if (!stage.shader->buffers[k].is_written || !gcn_shader_fetch_buffer_sharp(stage.shader->shader, (u32)k, stage.flat.data(), stage.code, words)) continue;
         gcn_decode_buffer(words, &about);
-        Span to = guest_span(about.base_address), from = upload(values.data(), MIN(about.size_bytes, 262144u));
-        [blit_encoder() copyFromBuffer:from.buffer sourceOffset:from.offset toBuffer:to.buffer destinationOffset:to.offset size:MIN(about.size_bytes, 262144u)];
+        u32 bytes = MIN(about.size_bytes, 262144u);
+        Span to = guest_span(about.base_address, bytes), from = upload(values.data(), bytes);
+        [blit_encoder() copyFromBuffer:from.buffer sourceOffset:from.offset toBuffer:to.buffer destinationOffset:to.offset size:bytes];
         guest_written(about.base_address, about.size_bytes);
     }
 }
@@ -356,7 +357,7 @@ void render_store_get(u64 to, u32 place) {
     @autoreleasepool {
         start();
         late_wrote(to, 4);
-        Span at = guest_span(to);
+        Span at = guest_span(to, 4);
         if (!at.buffer) return;
         [blit_encoder() copyFromBuffer:global_store sourceOffset:place toBuffer:at.buffer destinationOffset:at.offset size:4];
         guest_written(to, 4);
@@ -389,7 +390,12 @@ void render_draw(const GpuState *state, const Draw *draw) {
         u32 count = draw->count;
         Span indices = {};
         if (converted && !draw->indirect) indices = index_convert(type, draw, &count);
-        else if (draw->indexed) indices = guest_span(draw->indices + (draw->indirect ? 0 : (u64)draw->first * (draw->index_type ? 4 : 2)));
+        else if (draw->indexed) {
+            u64 elem = draw->index_type ? 4 : 2;
+            u64 idx_at = draw->indices + (draw->indirect ? 0 : (u64)draw->first * elem);
+            u64 idx_size = draw->indirect ? (draw->index_room ? (u64)draw->index_room * elem : 1) : (u64)draw->count * elem;
+            indices = guest_span(idx_at, idx_size);
+        }
         if (draw->indexed && !indices.buffer) return clears_only(pass), void(++skipped[SKIP_EMPTY]);
         Span arguments = {};
         u32 draws = draw->draws;
@@ -398,7 +404,8 @@ void render_draw(const GpuState *state, const Draw *draw) {
                 guest_wait(draw->counter, 4);
                 draws = MIN(draws, *(const u32 *)draw->counter);
             }
-            arguments = guest_span(draw->arguments);
+            u32 stride = draw->stride ? draw->stride : draw->indexed ? 20 : 16;
+            arguments = guest_span(draw->arguments, (u64)draws * stride);
             if (!arguments.buffer || !draws || converted || rectangle) return clears_only(pass), void(++skipped[SKIP_KIND]);
         }
         for (const Bound &bound : bounds) layers_settle(bound);

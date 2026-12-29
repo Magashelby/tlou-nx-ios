@@ -310,7 +310,7 @@ static void KeepBallotsInPlace(std::string& msl, bool fragment) {
                                "    return uint4((simd_vote::vote_t)simd_ballot(spvBallotValue), 0, 0, 0);");
         return;
     }
-    throw spirv_cross::CompilerError("unexpected spvSubgroupBallot helper");
+    throw spirv_cross::CompilerError("unexpected spvSubgroupBallot helper: " + msl.substr(fn, end - fn));
 }
 
 static bool MakeTessEvalPull(const std::string& patch_msl, std::string& out, std::string& err) {
@@ -403,6 +403,8 @@ bool ConvertOnce(const std::vector<uint32_t>& spirv, const gcn_msl_options& opt,
     auto mo = msl.get_msl_options();
 #if defined(__APPLE__) && defined(TARGET_OS_IOS) && TARGET_OS_IOS
     mo.platform = CompilerMSL::Options::iOS;
+    mo.ios_use_simdgroup_functions = true;
+    mo.ios_support_base_vertex_instance = true;
 #else
     mo.platform = CompilerMSL::Options::macOS;
 #endif

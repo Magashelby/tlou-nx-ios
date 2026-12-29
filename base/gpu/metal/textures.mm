@@ -737,7 +737,7 @@ void image_touch(Image *image) {
 void image_answer(Image *image) {
     const Surface &surface = image->surface;
     if (!option(SET_ANSWER_PICTURES) || !surface_is_point(&surface) || !can_store(image)) return;
-    Span to = guest_span(image->address);
+    Span to = guest_span(image->address, surface.bits / 8);
     if (!to.buffer) return;
     copy_out(image, 0, to.buffer, to.offset);
     guest_written(image->address, surface.bits / 8);
