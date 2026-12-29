@@ -378,7 +378,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
     self.hudOpacity = ([ud objectForKey:kPrefOpacity] != nil) ? [ud floatForKey:kPrefOpacity] : 0.78f;
     self.buttonScale = ([ud objectForKey:kPrefScale] != nil) ? [ud floatForKey:kPrefScale] : 1.0f;
     self.hapticsEnabled = ([ud objectForKey:kPrefHaptics] != nil) ? [ud boolForKey:kPrefHaptics] : YES;
-    self.showFpsHud = ([ud objectForKey:kPrefShowFpsHud] != nil) ? [ud boolForKey:kPrefShowFpsHud] : YES;
+    self.showFpsHud = NO;
 
     NSDictionary *saved = [ud dictionaryForKey:kPrefCustomLayout];
     self.customCenters = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
@@ -1277,9 +1277,7 @@ static void *game_bootstrap_thread(void *arg) {
     [self.view addSubview:self.overlay];
     g_touch_overlay = self.overlay;
 
-    self.perfHud = [[PerfHudView alloc] initWithFrame:CGRectZero];
-    self.perfHud.hidden = !self.overlay.showFpsHud;
-    [self.view addSubview:self.perfHud];
+    self.perfHud = nil;
 
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLink:)];
     self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);

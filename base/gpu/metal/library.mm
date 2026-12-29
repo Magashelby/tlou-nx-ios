@@ -39,18 +39,23 @@ std::string archive_path(void) {
 }
 
 id<MTLBinaryArchive> open_archive(const std::string &path, bool create_empty) {
-    MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
-    struct stat st;
-    if (!stat(path.c_str(), &st) && st.st_size > 0) {
-        desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
-        NSError *err = nil;
-        id<MTLBinaryArchive> arch = [device newBinaryArchiveWithDescriptor:desc error:&err];
-        if (arch) return arch;
-        say("Metal pipeline archive load failed: %.200s", err ? err.localizedDescription.UTF8String : "unknown");
+    @try {
+        MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+        struct stat st;
+        if (!stat(path.c_str(), &st) && st.st_size > 0) {
+            desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
+            NSError *err = nil;
+            id<MTLBinaryArchive> arch = [device newBinaryArchiveWithDescriptor:desc error:&err];
+            if (arch) return arch;
+            say("Metal pipeline archive load failed: %.200s", err ? err.localizedDescription.UTF8String : "unknown");
+        }
+        if (!create_empty) return nil;
+        MTLBinaryArchiveDescriptor *empty = [MTLBinaryArchiveDescriptor new];
+        return [device newBinaryArchiveWithDescriptor:empty error:nil];
+    } @catch (NSException *e) {
+        say("Metal pipeline archive exception: %.200s", e.reason ? e.reason.UTF8String : "unknown");
+        return nil;
     }
-    if (!create_empty) return nil;
-    MTLBinaryArchiveDescriptor *empty = [MTLBinaryArchiveDescriptor new];
-    return [device newBinaryArchiveWithDescriptor:empty error:nil];
 }
 
 // Only accessed on save_queue().
@@ -65,14 +70,18 @@ void schedule_archive_flush(const std::string &path) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), save_queue(), ^{
         if (archive_gen.load(std::memory_order_relaxed) != gen) return;
         @autoreleasepool {
-            id<MTLBinaryArchive> arch = writer_archive(path);
-            if (!arch) return;
-            std::string tmp = path + ".tmp";
-            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
-            if ([arch serializeToURL:url error:nil]) {
-                rename(tmp.c_str(), path.c_str());
-            } else {
-                unlink(tmp.c_str());
+            @try {
+                id<MTLBinaryArchive> arch = writer_archive(path);
+                if (!arch) return;
+                std::string tmp = path + ".tmp";
+                NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
+                if ([arch serializeToURL:url error:nil]) {
+                    rename(tmp.c_str(), path.c_str());
+                } else {
+                    unlink(tmp.c_str());
+                }
+            } @catch (NSException *e) {
+                say("Metal pipeline archive save exception: %.200s", e.reason ? e.reason.UTF8String : "unknown");
             }
         }
     });
@@ -142,12 +151,13 @@ id<MTLBinaryArchive> library_archive(void) {
 
 void library_save(MTLComputePipelineDescriptor *about) {
     std::string path = take_unsaved(about.computeFunction);
+    if (path.empty()) return;
     std::string apath = archive_path();
     MTLComputePipelineDescriptor *desc = [about copy];
     desc.binaryArchives = nil;
     dispatch_async(save_queue(), ^{
         @autoreleasepool {
-            if (!path.empty()) {
+            @try {
                 id<MTLBinaryArchive> single = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nil];
                 std::string tmp = path + ".tmp";
                 NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
@@ -156,11 +166,13 @@ void library_save(MTLComputePipelineDescriptor *about) {
                 } else {
                     unlink(tmp.c_str());
                 }
-            }
-            id<MTLBinaryArchive> arch = writer_archive(apath);
-            if (arch && [arch addComputePipelineFunctionsWithDescriptor:desc error:nil]) {
-                archive_added.fetch_add(1, std::memory_order_relaxed);
-                schedule_archive_flush(apath);
+                id<MTLBinaryArchive> arch = writer_archive(apath);
+                if (arch && [arch addComputePipelineFunctionsWithDescriptor:desc error:nil]) {
+                    archive_added.fetch_add(1, std::memory_order_relaxed);
+                    schedule_archive_flush(apath);
+                }
+            } @catch (NSException *e) {
+                say("Metal compute archive exception: %.200s", e.reason ? e.reason.UTF8String : "unknown");
             }
         }
     });
@@ -169,12 +181,13 @@ void library_save(MTLComputePipelineDescriptor *about) {
 void library_save(MTLRenderPipelineDescriptor *about) {
     std::string vpath = take_unsaved(about.vertexFunction);
     std::string fpath = take_unsaved(about.fragmentFunction);
+    if (vpath.empty() && fpath.empty()) return;
     std::string apath = archive_path();
     MTLRenderPipelineDescriptor *desc = [about copy];
     desc.binaryArchives = nil;
     dispatch_async(save_queue(), ^{
         @autoreleasepool {
-            if (!vpath.empty() || !fpath.empty()) {
+            @try {
                 id<MTLBinaryArchive> single = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nil];
                 const std::string &primary = !vpath.empty() ? vpath : fpath;
                 std::string tmp = primary + ".tmp";
@@ -187,11 +200,13 @@ void library_save(MTLRenderPipelineDescriptor *about) {
                 } else {
                     unlink(tmp.c_str());
                 }
-            }
-            id<MTLBinaryArchive> arch = writer_archive(apath);
-            if (arch && [arch addRenderPipelineFunctionsWithDescriptor:desc error:nil]) {
-                archive_added.fetch_add(1, std::memory_order_relaxed);
-                schedule_archive_flush(apath);
+                id<MTLBinaryArchive> arch = writer_archive(apath);
+                if (arch && [arch addRenderPipelineFunctionsWithDescriptor:desc error:nil]) {
+                    archive_added.fetch_add(1, std::memory_order_relaxed);
+                    schedule_archive_flush(apath);
+                }
+            } @catch (NSException *e) {
+                say("Metal render archive exception: %.200s", e.reason ? e.reason.UTF8String : "unknown");
             }
         }
     });
