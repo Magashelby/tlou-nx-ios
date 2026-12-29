@@ -27,6 +27,16 @@ void ios_controller_connected_callback(bool connected);
 
 void ios_report_status(const char *message);
 
+typedef struct {
+    uint64_t flips;
+    uint64_t gpu_busy_ns;
+    uint64_t ram_mb;
+    uint64_t ram_limit_mb;
+    uint64_t draws;
+} IOSPerfStats;
+
+void ios_get_perf_stats(IOSPerfStats *out);
+
 #ifdef __cplusplus
 }
 #endif

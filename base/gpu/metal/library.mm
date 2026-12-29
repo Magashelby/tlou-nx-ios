@@ -1,9 +1,11 @@
 #include "metal.h"
 
+#include <dispatch/dispatch.h>
 #include <mutex>
 #include <string.h>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <unordered_map>
 
 namespace {
@@ -11,6 +13,13 @@ namespace {
 std::unordered_map<void *, std::string> unsaved;
 std::string folder;
 u64 loaded, compiled;
+
+dispatch_queue_t save_queue(void) {
+    static dispatch_queue_t q = dispatch_queue_create(
+        "tlou.metal.libsave",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    return q;
+}
 
 std::string file_of(const char *source) {
     if (folder.empty()) {
@@ -25,14 +34,16 @@ std::string file_of(const char *source) {
     return folder + name;
 }
 
-void save(NSURL *from, id<MTLFunction> function) {
-    auto entry = unsaved.find((__bridge void *)function);
-    if (entry == unsaved.end()) return;
-    [NSFileManager.defaultManager copyItemAtPath:from.path toPath:[NSString stringWithUTF8String:entry->second.c_str()] error:nil];
+std::string take_unsaved(id<MTLFunction> function) {
+    if (!function) return {};
+    void *key = (__bridge void *)function;
+    auto entry = unsaved.find(key);
+    if (entry == unsaved.end()) return {};
+    std::string path = std::move(entry->second);
     unsaved.erase(entry);
+    CFRelease(key);
+    return path;
 }
-
-NSURL *scratch(void) { return [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/new-%d.metallib", folder.c_str(), getpid()]]; }
 
 }
 
@@ -66,20 +77,44 @@ id<MTLFunction> function_of(const char *source, MTLFunctionType type, const char
 }
 
 void library_save(MTLComputePipelineDescriptor *about) {
-    if (!unsaved.count((__bridge void *)about.computeFunction)) return;
-    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nil];
-    if (![archive addComputePipelineFunctionsWithDescriptor:about error:nil] || ![archive serializeToURL:scratch() error:nil]) return;
-    save(scratch(), about.computeFunction);
-    [NSFileManager.defaultManager removeItemAtURL:scratch() error:nil];
+    std::string path = take_unsaved(about.computeFunction);
+    if (path.empty()) return;
+    MTLComputePipelineDescriptor *desc = [about copy];
+    dispatch_async(save_queue(), ^{
+        @autoreleasepool {
+            id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nil];
+            std::string tmp = path + ".tmp";
+            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
+            if (archive && [archive addComputePipelineFunctionsWithDescriptor:desc error:nil] && [archive serializeToURL:url error:nil]) {
+                rename(tmp.c_str(), path.c_str());
+            } else {
+                unlink(tmp.c_str());
+            }
+        }
+    });
 }
 
 void library_save(MTLRenderPipelineDescriptor *about) {
-    if (!unsaved.count((__bridge void *)about.vertexFunction) && !unsaved.count((__bridge void *)about.fragmentFunction)) return;
-    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nil];
-    if (![archive addRenderPipelineFunctionsWithDescriptor:about error:nil] || ![archive serializeToURL:scratch() error:nil]) return;
-    save(scratch(), about.vertexFunction);
-    if (about.fragmentFunction) save(scratch(), about.fragmentFunction);
-    [NSFileManager.defaultManager removeItemAtURL:scratch() error:nil];
+    std::string vpath = take_unsaved(about.vertexFunction);
+    std::string fpath = take_unsaved(about.fragmentFunction);
+    if (vpath.empty() && fpath.empty()) return;
+    MTLRenderPipelineDescriptor *desc = [about copy];
+    dispatch_async(save_queue(), ^{
+        @autoreleasepool {
+            id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nil];
+            const std::string &primary = !vpath.empty() ? vpath : fpath;
+            std::string tmp = primary + ".tmp";
+            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp.c_str()]];
+            if (archive && [archive addRenderPipelineFunctionsWithDescriptor:desc error:nil] && [archive serializeToURL:url error:nil]) {
+                if (!vpath.empty() && !fpath.empty() && vpath != fpath) {
+                    [NSFileManager.defaultManager copyItemAtPath:url.path toPath:[NSString stringWithUTF8String:fpath.c_str()] error:nil];
+                }
+                rename(tmp.c_str(), primary.c_str());
+            } else {
+                unlink(tmp.c_str());
+            }
+        }
+    });
 }
 
 void library_print(void) { say("Metal libraries: %llu read from disk, %llu compiled, %zu not saved yet", loaded, compiled, unsaved.size()); }

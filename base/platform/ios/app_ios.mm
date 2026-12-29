@@ -2,7 +2,7 @@
 
 #import <GameController/GameController.h>
 #import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
 #include <math.h>
@@ -16,6 +16,7 @@ static NSString *const kPrefAimToggle = @"tlou.controls.aimToggle";
 static NSString *const kPrefOpacity = @"tlou.controls.opacity";
 static NSString *const kPrefScale = @"tlou.controls.scale";
 static NSString *const kPrefHaptics = @"tlou.controls.haptics";
+static NSString *const kPrefShowFpsHud = @"tlou.controls.showFpsHud";
 static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
 
 @interface MetalCanvasView : UIView
@@ -140,6 +141,149 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
 @class TouchOverlayView;
 @protocol TouchOverlayDelegate <NSObject>
 - (void)touchOverlayDidRequestMenu:(TouchOverlayView *)overlay;
+- (void)touchOverlay:(TouchOverlayView *)overlay didChangeFpsHud:(BOOL)visible;
+@end
+
+// Compact live FPS / GPU / RAM performance HUD bar with mini frame-time graph.
+@interface PerfHudView : UIView {
+    double _lastTime;
+    uint64_t _lastFlips;
+    uint64_t _lastGpuBusyNs;
+    BOOL _hasSample;
+    float _history[24];
+    int _histPos;
+}
+@property(nonatomic, strong) UILabel *fpsLabel;
+@property(nonatomic, strong) UILabel *detailLabel;
+@property(nonatomic, strong) NSMutableArray<CALayer *> *bars;
+- (void)tickWithTimestamp:(CFTimeInterval)timestamp;
+@end
+
+@implementation PerfHudView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor colorWithRed:0.04 green:0.05 blue:0.07 alpha:0.72];
+        self.layer.cornerRadius = 11.0;
+        self.layer.borderWidth = 0.8;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+        self.clipsToBounds = YES;
+
+        UILabel *fps = [[UILabel alloc] init];
+        fps.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightBold];
+        fps.textColor = [UIColor colorWithRed:0.35 green:0.92 blue:0.55 alpha:1.0];
+        fps.text = @"--.- FPS";
+        [self addSubview:fps];
+        self.fpsLabel = fps;
+
+        UILabel *det = [[UILabel alloc] init];
+        det.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+        det.textColor = [UIColor colorWithWhite:0.86 alpha:0.92];
+        det.text = @"--ms  GPU --ms  ---MB";
+        [self addSubview:det];
+        self.detailLabel = det;
+
+        self.bars = [NSMutableArray arrayWithCapacity:24];
+        for (int i = 0; i < 24; ++i) {
+            CALayer *bar = [CALayer layer];
+            bar.cornerRadius = 0.8;
+            bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
+            [self.layer addSublayer:bar];
+            [self.bars addObject:bar];
+            _history[i] = 0.0f;
+        }
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    self.fpsLabel.frame = CGRectMake(9, 0, 62, h);
+    CGFloat graphW = 24 * 3.0;
+    CGFloat detailX = 71;
+    self.detailLabel.frame = CGRectMake(detailX, 0, w - detailX - graphW - 10, h);
+    [self layoutBars];
+}
+
+- (void)layoutBars {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    CGFloat graphRight = w - 8;
+    CGFloat maxBarH = h - 8;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (int i = 0; i < 24; ++i) {
+        int idx = (_histPos + i) % 24;
+        float ms = _history[idx];
+        float norm = ms <= 0.0f ? 0.08f : fminf(1.0f, ms / 100.0f);
+        CGFloat bh = fmaxf(2.0f, (CGFloat)norm * maxBarH);
+        CGFloat bx = graphRight - (24 - i) * 3.0;
+        CALayer *bar = self.bars[(NSUInteger)i];
+        bar.frame = CGRectMake(bx, h - 4 - bh, 2.0, bh);
+        if (ms <= 0.0f) {
+            bar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        } else if (ms <= 40.0f) {
+            bar.backgroundColor = [UIColor colorWithRed:0.30 green:0.90 blue:0.52 alpha:0.92].CGColor;
+        } else if (ms <= 70.0f) {
+            bar.backgroundColor = [UIColor colorWithRed:1.00 green:0.74 blue:0.22 alpha:0.92].CGColor;
+        } else {
+            bar.backgroundColor = [UIColor colorWithRed:0.98 green:0.34 blue:0.32 alpha:0.92].CGColor;
+        }
+    }
+    [CATransaction commit];
+}
+
+- (void)tickWithTimestamp:(CFTimeInterval)timestamp {
+    if (self.hidden) return;
+    if (!_hasSample) {
+        IOSPerfStats st = {};
+        ios_get_perf_stats(&st);
+        _lastTime = timestamp;
+        _lastFlips = st.flips;
+        _lastGpuBusyNs = st.gpu_busy_ns;
+        _hasSample = YES;
+        return;
+    }
+    double dt = timestamp - _lastTime;
+    if (dt < 0.25) return;
+
+    IOSPerfStats st = {};
+    ios_get_perf_stats(&st);
+    uint64_t df = st.flips >= _lastFlips ? (st.flips - _lastFlips) : 0;
+    uint64_t dg = st.gpu_busy_ns >= _lastGpuBusyNs ? (st.gpu_busy_ns - _lastGpuBusyNs) : 0;
+    _lastTime = timestamp;
+    _lastFlips = st.flips;
+    _lastGpuBusyNs = st.gpu_busy_ns;
+
+    double fps = (double)df / dt;
+    double frameMs = df > 0 ? (dt * 1000.0 / (double)df) : (dt * 1000.0);
+    double gpuMs = df > 0 ? ((double)dg / 1e6 / (double)df) : 0.0;
+
+    if (fps >= 25.0) {
+        self.fpsLabel.textColor = [UIColor colorWithRed:0.32 green:0.92 blue:0.54 alpha:1.0];
+    } else if (fps >= 15.0) {
+        self.fpsLabel.textColor = [UIColor colorWithRed:1.00 green:0.74 blue:0.22 alpha:1.0];
+    } else {
+        self.fpsLabel.textColor = [UIColor colorWithRed:0.98 green:0.36 blue:0.34 alpha:1.0];
+    }
+
+    self.fpsLabel.text = [NSString stringWithFormat:@"%4.1f FPS", fps];
+    if (st.ram_mb >= 1024) {
+        self.detailLabel.text = [NSString stringWithFormat:@"%4.0fms  GPU %4.1fms  %.2fGB",
+                                 frameMs, gpuMs, (double)st.ram_mb / 1024.0];
+    } else {
+        self.detailLabel.text = [NSString stringWithFormat:@"%4.0fms  GPU %4.1fms  %lluMB",
+                                 frameMs, gpuMs, (unsigned long long)st.ram_mb];
+    }
+
+    _history[_histPos] = (float)frameMs;
+    _histPos = (_histPos + 1) % 24;
+    [self layoutBars];
+}
+
 @end
 
 // Ergonomic AAA-style mobile touch overlay:
@@ -183,6 +327,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
 @property(nonatomic, assign) float hudOpacity;
 @property(nonatomic, assign) float buttonScale;
 @property(nonatomic, assign) BOOL hapticsEnabled;
+@property(nonatomic, assign) BOOL showFpsHud;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSNumber *> *> *customCenters;
 
 - (void)tickFrame;
@@ -233,6 +378,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
     self.hudOpacity = ([ud objectForKey:kPrefOpacity] != nil) ? [ud floatForKey:kPrefOpacity] : 0.78f;
     self.buttonScale = ([ud objectForKey:kPrefScale] != nil) ? [ud floatForKey:kPrefScale] : 1.0f;
     self.hapticsEnabled = ([ud objectForKey:kPrefHaptics] != nil) ? [ud boolForKey:kPrefHaptics] : YES;
+    self.showFpsHud = ([ud objectForKey:kPrefShowFpsHud] != nil) ? [ud boolForKey:kPrefShowFpsHud] : YES;
 
     NSDictionary *saved = [ud dictionaryForKey:kPrefCustomLayout];
     self.customCenters = saved ? [saved mutableCopy] : [NSMutableDictionary dictionary];
@@ -246,6 +392,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
     [ud setFloat:self.hudOpacity forKey:kPrefOpacity];
     [ud setFloat:self.buttonScale forKey:kPrefScale];
     [ud setBool:self.hapticsEnabled forKey:kPrefHaptics];
+    [ud setBool:self.showFpsHud forKey:kPrefShowFpsHud];
     [ud setObject:self.customCenters forKey:kPrefCustomLayout];
 }
 
@@ -260,6 +407,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
     self.leftStickBase.alpha = self.leftTouch ? self.hudOpacity : (self.hudOpacity * 0.55f);
     self.rightStickBase.alpha = self.hudOpacity * 0.85f;
     self.menuButton.alpha = fmaxf(0.45f, self.hudOpacity);
+    [self.delegate touchOverlay:self didChangeFpsHud:self.showFpsHud];
     [self setNeedsLayout];
     [self pushInputState];
 }
@@ -421,6 +569,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
         self.editBanner.hidden = !editing;
         [self setNeedsLayout];
     }
+    [self.delegate touchOverlay:self didChangeFpsHud:(!editing && self.showFpsHud)];
 }
 
 - (void)resetCustomLayout {
@@ -840,6 +989,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
 @property(nonatomic, strong) UISlider *scaleSlider;
 @property(nonatomic, strong) UILabel *scaleValue;
 @property(nonatomic, strong) UISwitch *hapticsSwitch;
+@property(nonatomic, strong) UISwitch *fpsHudSwitch;
 @end
 
 @implementation ControlsMenuView
@@ -911,6 +1061,12 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
         self.hapticsSwitch.on = overlay.hapticsEnabled;
         [self.hapticsSwitch addTarget:self action:@selector(onSettingChanged) forControlEvents:UIControlEventValueChanged];
         [stack addArrangedSubview:[self rowWithLabel:@"Touch Haptics" control:self.hapticsSwitch]];
+
+        // FPS HUD Bar
+        self.fpsHudSwitch = [[UISwitch alloc] init];
+        self.fpsHudSwitch.on = overlay.showFpsHud;
+        [self.fpsHudSwitch addTarget:self action:@selector(onSettingChanged) forControlEvents:UIControlEventValueChanged];
+        [stack addArrangedSubview:[self rowWithLabel:@"FPS HUD Bar" control:self.fpsHudSwitch]];
 
         // Action Buttons Row 1: Edit Layout & Reset Layout
         UIStackView *layoutRow = [[UIStackView alloc] init];
@@ -1037,6 +1193,7 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
     ov.hudOpacity = self.opacitySlider.value;
     ov.buttonScale = self.scaleSlider.value;
     ov.hapticsEnabled = self.hapticsSwitch.on;
+    ov.showFpsHud = self.fpsHudSwitch.on;
     [ov applyPreferences];
     [ov savePreferences];
 }
@@ -1090,6 +1247,7 @@ static void *game_bootstrap_thread(void *arg) {
 @interface GameViewController : UIViewController <TouchOverlayDelegate>
 @property(nonatomic, strong) MetalCanvasView *canvas;
 @property(nonatomic, strong) TouchOverlayView *overlay;
+@property(nonatomic, strong) PerfHudView *perfHud;
 @property(nonatomic, strong) UIView *setupPanel;
 @property(nonatomic, strong) UILabel *setupText;
 @property(nonatomic, strong) CADisplayLink *displayLink;
@@ -1119,6 +1277,10 @@ static void *game_bootstrap_thread(void *arg) {
     [self.view addSubview:self.overlay];
     g_touch_overlay = self.overlay;
 
+    self.perfHud = [[PerfHudView alloc] initWithFrame:CGRectZero];
+    self.perfHud.hidden = !self.overlay.showFpsHud;
+    [self.view addSubview:self.perfHud];
+
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLink:)];
     self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
     [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -1135,17 +1297,26 @@ static void *game_bootstrap_thread(void *arg) {
     layer.contentsScale = scale;
     layer.drawableSize = CGSizeMake(round(self.canvas.bounds.size.width * scale),
                                     round(self.canvas.bounds.size.height * scale));
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGFloat hudW = MIN(318.0, self.view.bounds.size.width - safe.left - safe.right - 24.0);
+    self.perfHud.frame = CGRectMake(round((self.view.bounds.size.width - hudW) * 0.5),
+                                    safe.top + 48.0, hudW, 24.0);
 }
 
 - (void)onDisplayLink:(CADisplayLink *)link {
-    (void)link;
     [self.overlay tickFrame];
+    [self.perfHud tickWithTimestamp:link.timestamp];
     ios_vsync_signal();
 }
 
 - (void)touchOverlayDidRequestMenu:(TouchOverlayView *)overlay {
     ControlsMenuView *menu = [[ControlsMenuView alloc] initWithOverlay:overlay frame:self.view.bounds];
     [self.view addSubview:menu];
+}
+
+- (void)touchOverlay:(TouchOverlayView *)overlay didChangeFpsHud:(BOOL)visible {
+    (void)overlay;
+    if (self.perfHud) self.perfHud.hidden = !visible || (self.setupPanel && !self.setupPanel.hidden);
 }
 
 - (BOOL)hasGameFiles {
@@ -1217,6 +1388,7 @@ static void *game_bootstrap_thread(void *arg) {
     }
     self.setupPanel.hidden = NO;
     self.overlay.hidden = YES;
+    self.perfHud.hidden = YES;
 }
 
 - (void)checkAndStart {
@@ -1228,6 +1400,7 @@ static void *game_bootstrap_thread(void *arg) {
     self.started = YES;
     if (self.setupPanel) self.setupPanel.hidden = YES;
     self.overlay.hidden = ([GCController controllers].count > 0);
+    self.perfHud.hidden = !self.overlay.showFpsHud;
 
     pthread_t th;
     pthread_attr_t attr;

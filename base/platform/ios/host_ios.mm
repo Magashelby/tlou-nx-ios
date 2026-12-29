@@ -201,6 +201,26 @@ static void init_controllers_and_motion(void) {
 
 extern "C" {
 
+uint64_t video_flips(void);
+uint64_t render_busy(void);
+uint64_t gpu_draws(void);
+
+void ios_get_perf_stats(IOSPerfStats *out) {
+    if (!out) return;
+    out->flips = video_flips();
+    out->gpu_busy_ns = render_busy();
+    out->draws = gpu_draws();
+    task_vm_info_data_t info = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+        out->ram_mb = (uint64_t)(info.phys_footprint >> 20);
+        out->ram_limit_mb = (uint64_t)((info.phys_footprint + info.limit_bytes_remaining) >> 20);
+    } else {
+        out->ram_mb = 0;
+        out->ram_limit_mb = 0;
+    }
+}
+
 void ios_set_metal_layer(void *layer) {
     pthread_mutex_lock(&layer_lock);
     shared_metal_layer = layer;
@@ -369,10 +389,10 @@ bool host_thread_start(void (*run)(void *), void *argument, size_t stack, const 
         qos = QOS_CLASS_USER_INTERACTIVE;
         rel = 0;
     } else if (priority <= HOST_PRIORITY_NORMAL) {
-        bool background_io = name && (strstr(name, "DCLoader") || strstr(name, "SceFios") ||
-                                      strstr(name, "SaveWorker") || strstr(name, "PlayGo") ||
-                                      strstr(name, "Write CFG") || strstr(name, "NpTrophy"));
-        qos = background_io ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE;
+        // Keep SceFiosIO / SceFiosZlib / DCLoader above NdJobWorkerThread (matches PS4 prio 699 vs 767)
+        // to avoid priority-inversion streaming freezes when workers wait on level chunks.
+        bool low_io = name && (strstr(name, "SaveWorker") || strstr(name, "Write CFG") || strstr(name, "NpTrophy"));
+        qos = low_io ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE;
         rel = -2;
     }
     pthread_attr_set_qos_class_np(&attributes, qos, rel);

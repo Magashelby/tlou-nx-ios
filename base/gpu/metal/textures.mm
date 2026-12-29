@@ -29,7 +29,7 @@ u64 loads, stores, made, depths_resized, bytes_total, longest, cleaned, cubes_to
 u64 *touched;
 
 #if HOST_IOS
-constexpr u64 PAGES = 1ull << 20, KEEP_FRAMES = 60, CLEAN_FRAMES = 30;
+constexpr u64 PAGES = 1ull << 20, KEEP_FRAMES = 300, CLEAN_FRAMES = 30;
 #else
 constexpr u64 PAGES = 1ull << 20, KEEP_FRAMES = 120, CLEAN_FRAMES = 30;
 #endif
