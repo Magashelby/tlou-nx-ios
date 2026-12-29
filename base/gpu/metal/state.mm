@@ -168,6 +168,8 @@ id<MTLRenderPipelineState> pipeline(const AmdGpu::Regs &registers, const Pass &p
     }
     about.depthAttachmentPixelFormat = pass.depth.format;
     if (pass.stencil) about.stencilAttachmentPixelFormat = pass.depth.format;
+    id<MTLBinaryArchive> arch = library_archive();
+    if (arch) about.binaryArchives = @[arch];
     NSError *error = nil;
     id<MTLRenderPipelineState> made = about.vertexFunction ? [device newRenderPipelineStateWithDescriptor:about error:&error] : nil;
     static u32 told;
