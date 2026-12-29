@@ -432,9 +432,9 @@ static NSString *const kPrefCustomLayout = @"tlou.controls.customLayout";
 - (void)pulsePortSettingsCombo {
     self.pulseMask = (0x400u | 0x800u | 0x100000u);
     [self pushInputState];
-    __weak typeof(self) weakSelf = self;
+    __weak TouchOverlayView *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(160 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        __strong typeof(weakSelf) strongSelf = weakSelf;
+        __strong TouchOverlayView *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf.pulseMask = 0;
         [strongSelf pushInputState];
