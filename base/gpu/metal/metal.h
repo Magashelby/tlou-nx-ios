@@ -123,7 +123,7 @@ const AmdGpu::Regs &registers_of(const GpuState *state);
 struct CatalogName;
 void shader_export(const GpuState *state, gcn_hw_stage stage, const CatalogName &name, u64 code, const u32 *user);
 bool shader_prepare(const GpuState *state, gcn_hw_stage stage, Stage *out);
-id<MTLFunction> function_of(const char *source, MTLFunctionType type, const char *what);
+id<MTLFunction> function_of(const char *source, MTLFunctionType type, const char *what, bool *pending = nullptr);
 void library_save(MTLComputePipelineDescriptor *about);
 void library_save(MTLRenderPipelineDescriptor *about);
 void library_print(void);

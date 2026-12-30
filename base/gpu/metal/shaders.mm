@@ -53,7 +53,7 @@ bool source_read(void *context, u64 at, void *out, u64 size) {
     return true;
 }
 
-Built *build(const GpuState *state, gcn_hw_stage stage, const Stage &use, const gcn_runtime_info &runtime, Program &program) {
+Built *build(const GpuState *state, gcn_hw_stage stage, const Stage &use, const gcn_runtime_info &runtime, Program &program, bool *pending) {
     std::vector<const gcn_shader *> pool;
     for (Built *shader : program.variants) pool.push_back(shader->shader);
     gcn_compile_desc about = {};
@@ -99,7 +99,8 @@ Built *build(const GpuState *state, gcn_hw_stage stage, const Stage &use, const 
         path += "/" + std::to_string(shader->number) + ".metal";
         if (FILE *file = fopen(path.c_str(), "w")) fputs(gcn_shader_msl(made), file), fclose(file);
     }
-    shader->function = function_of(gcn_shader_msl(made), stage == GCN_HW_CS ? MTLFunctionTypeKernel : stage == GCN_HW_PS ? MTLFunctionTypeFragment : MTLFunctionTypeVertex, name);
+    bool *want_async = (stage == GCN_HW_VS || stage == GCN_HW_PS) ? pending : nullptr;
+    shader->function = function_of(gcn_shader_msl(made), stage == GCN_HW_CS ? MTLFunctionTypeKernel : stage == GCN_HW_PS ? MTLFunctionTypeFragment : MTLFunctionTypeVertex, name, want_async);
     if (!shader->function) return delete shader, nullptr;
     if (stage == GCN_HW_CS) {
         shader->compute = compute_pipeline(shader->function, name);
@@ -188,9 +189,10 @@ bool shader_prepare(const GpuState *state, gcn_hw_stage stage, Stage *out) {
             return true;
         }
     }
-    out->shader = build(state, stage, *out, runtime, program);
+    bool pending = false;
+    out->shader = build(state, stage, *out, runtime, program, &pending);
     if (!out->shader) {
-        program.failed = program.variants.empty();
+        if (!pending) program.failed = program.variants.empty();
         return false;
     }
     program.variants.push_back(out->shader);
