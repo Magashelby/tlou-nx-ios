@@ -132,8 +132,6 @@ id<MTLComputePipelineState> compute_pipeline(id<MTLFunction> function, const cha
     NSError *error = nil;
     MTLComputePipelineDescriptor *about = [MTLComputePipelineDescriptor new];
     about.computeFunction = function;
-    id<MTLBinaryArchive> arch = library_archive();
-    if (arch) about.binaryArchives = @[arch];
     id<MTLComputePipelineState> made = [device newComputePipelineStateWithDescriptor:about options:MTLPipelineOptionNone reflection:nil error:&error];
     if (made) library_save(about);
     if (!made && failures++ < 20) say("Metal refused the pipeline of %s: %.300s", what, error.localizedDescription.UTF8String);
