@@ -831,7 +831,12 @@ void host_log(const char *text, size_t size) {
     _exit(3);
 }
 
-bool host_readable(uint64_t at) { return !msync((void *)(at & ~(uint64_t)0x3FFF), 1, MS_ASYNC); }
+bool host_readable(uint64_t at) {
+    if (at < 0x10000 || (at >> 48)) return false;
+    uint8_t byte = 0;
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), (vm_address_t)at, 1, (vm_address_t)&byte, &got) == KERN_SUCCESS && got == 1;
+}
 
 static bool thread_place(thread_t thread, HostPlace *out) {
     arm_thread_state64_t state;
